@@ -76,7 +76,7 @@ $notesParts[] = sprintf('Pax: %d · Bags: %d',
     intval($data['passengers'] ?? 1),
     intval($data['luggage']    ?? 0)
 );
-if (!empty($data['placard'])) $notesParts[] = 'Placard: ' . $data['placard'];
+if (!empty($data['placard'])) $notesParts[] = 'Welcome board: ' . $data['placard'];
 if ($guestName !== '')        $notesParts[] = 'Guest: '   . $guestName . ($guestPhone !== '' ? " ($guestPhone)" : '');
 if (!empty($data['notes']))   $notesParts[] = 'Note: '    . $data['notes'];
 $mgNotes = implode(' · ', $notesParts);

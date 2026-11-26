@@ -60,7 +60,7 @@
   }
 
   function statusClass(status) {
-    if (status === 'In Progress') return 'text-warning';
+    if (['In Progress', 'Assigned', 'En Route', 'Arrived'].includes(status)) return 'text-warning';
     if (status === 'Completed') return 'text-success';
     if (status === 'Cancelled') return 'text-danger';
     return '';

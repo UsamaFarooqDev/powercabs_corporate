@@ -11,7 +11,10 @@ $pageTitle = 'Ride History';
 $rides     = [];
 function normalizeCorporateRide(array $row): array {
   $statusRaw = (string)($row['status'] ?? '');
-  $status = trim($statusRaw) === '' ? 'Pending' : ucwords(str_replace('_', ' ', strtolower($statusRaw)));
+  // Driver app / dispatcher write lowercase statuses ('canceled', 'enroute', ...).
+  $statusKey = strtolower(trim($statusRaw));
+  $statusMap = ['' => 'Pending', 'canceled' => 'Cancelled', 'cancelled' => 'Cancelled', 'enroute' => 'En Route', 'en_route' => 'En Route'];
+  $status = $statusMap[$statusKey] ?? ucwords(str_replace('_', ' ', $statusKey));
   $source = strtolower(trim((string)($row['source'] ?? '')));
   $category = $source === 'corporate meet_and_greet' ? 'Meet & Greet' : 'Corporate';
   return [
@@ -24,6 +27,7 @@ function normalizeCorporateRide(array $row): array {
     'fare' => $row['fare_eur'] ?? 0,
     'status' => $status,
     'category' => $category,
+    'driver_id' => (string)($row['driver_id'] ?? ''),
   ];
 }
 function isCorporateSource(array $row): bool {
@@ -45,7 +49,7 @@ $completed  = 0; $inprogress = 0; $cancelled = 0; $totalFare = 0.0;
 foreach ($rides as $r) {
   $s = $r['status'] ?? '';
   if ($s === 'Completed')   $completed++;
-  if ($s === 'In Progress') $inprogress++;
+  if (in_array($s, ['In Progress', 'Assigned', 'En Route', 'Arrived'], true)) $inprogress++;
   if ($s === 'Cancelled')   $cancelled++;
   $totalFare += floatval($r['fare'] ?? 0);
 }
@@ -347,7 +351,7 @@ foreach ($rides as $r) {
                 $status = $r['status'] ?? '';
                 $badgeClass = match($status) {
                   'Completed'   => 'badge-completed',
-                  'In Progress' => 'badge-inprogress',
+                  'In Progress', 'Assigned', 'En Route', 'Arrived' => 'badge-inprogress',
                   'Pending'     => 'badge-pending',
                   'Scheduled'   => 'badge-scheduled',
                   'Cancelled'   => 'badge-cancelled',
@@ -356,6 +360,9 @@ foreach ($rides as $r) {
                 $badgeIcon = match($status) {
                   'Completed'   => 'bi-check-lg',
                   'In Progress' => 'bi-arrow-repeat',
+                  'Assigned'    => 'bi-person-check',
+                  'En Route'    => 'bi-car-front',
+                  'Arrived'     => 'bi-geo-alt',
                   'Pending'     => 'bi-clock',
                   'Scheduled'   => 'bi-calendar-check',
                   'Cancelled'   => 'bi-x-lg',
@@ -388,15 +395,21 @@ foreach ($rides as $r) {
                   <?php endif; ?>
                 </td>
                 <td><span class="badge-status <?= $badgeClass ?>" title="<?= htmlspecialchars($status) ?>"><i class="bi <?= $badgeIcon ?>"></i></span></td>
-                <td class="text-end">
+                <td class="text-end" style="white-space:nowrap">
                   <?php
                     // Completed and Cancelled are terminal — cannot be cancelled.
                     // Pending, Scheduled, In Progress are all cancellable.
                     $isFinalStatus = in_array($status, ['Completed', 'Cancelled']);
+                    $hasDriverInfo = in_array($status, ['Assigned', 'En Route', 'Arrived', 'In Progress', 'Dropoff Requested', 'Completed'], true);
                   ?>
-                  <?php if ($isFinalStatus): ?>
+                  <?php if ($hasDriverInfo): ?>
+                    <button type="button" class="btn-driver-info me-1" data-ride-id="<?= htmlspecialchars((string)($r['id'] ?? '')) ?>" title="View driver &amp; vehicle details">
+                      <i class="bi bi-person-badge"></i> Driver
+                    </button>
+                  <?php endif; ?>
+                  <?php if ($isFinalStatus && !$hasDriverInfo): ?>
                     <span class="rh-status-final">—</span>
-                  <?php else: ?>
+                  <?php elseif (!$isFinalStatus): ?>
                     <button type="button" class="btn-cancel-ride"
                             data-ride-id="<?= htmlspecialchars((string)($r['id'] ?? '')) ?>"
                             data-employee="<?= htmlspecialchars($r['employee'] ?? '') ?>"
@@ -486,6 +499,8 @@ foreach ($rides as $r) {
   <script src="https://cdn.datatables.net/1.13.6/js/dataTables.bootstrap5.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
+  <?php require __DIR__ . '/modules/driver-info-modal.php'; ?>
+
   <script>
     // DataTable is initialised by js/script.js (targets .datatable class).
     // Sidebar toggle
@@ -509,11 +524,13 @@ foreach ($rides as $r) {
       const status = (ride.status || '').toString();
       // Only Completed and Cancelled are terminal. Pending, Scheduled, In Progress are cancellable.
       const isFinal = status === 'Completed' || status === 'Cancelled';
+      const driverBtn = window.pcDriverInfoButtonHtml ? window.pcDriverInfoButtonHtml(ride) : '';
       if (isFinal) {
-        return `<td class="text-end"><span class="rh-status-final">—</span></td>`;
+        return `<td class="text-end" style="white-space:nowrap">${driverBtn || '<span class="rh-status-final">—</span>'}</td>`;
       }
       return `
-        <td class="text-end">
+        <td class="text-end" style="white-space:nowrap">
+          ${driverBtn ? driverBtn.replace('class="btn-driver-info"', 'class="btn-driver-info me-1"') : ''}
           <button type="button" class="btn-cancel-ride"
                   data-ride-id="${escapeAttr(ride.id)}"
                   data-employee="${escapeAttr(ride.employee || '')}"

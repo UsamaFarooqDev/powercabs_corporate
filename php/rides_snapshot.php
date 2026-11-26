@@ -13,7 +13,10 @@ $cid = $_SESSION['user']['cid'];
 
 function normalizeCorporateRide(array $row): array {
     $statusRaw = (string)($row['status'] ?? '');
-    $status = trim($statusRaw) === '' ? 'Pending' : ucwords(str_replace('_', ' ', strtolower($statusRaw)));
+    // Driver app / dispatcher write lowercase statuses ('canceled', 'enroute', ...).
+    $statusKey = strtolower(trim($statusRaw));
+    $statusMap = ['' => 'Pending', 'canceled' => 'Cancelled', 'cancelled' => 'Cancelled', 'enroute' => 'En Route', 'en_route' => 'En Route'];
+    $status = $statusMap[$statusKey] ?? ucwords(str_replace('_', ' ', $statusKey));
     $source = strtolower(trim((string)($row['source'] ?? '')));
     $category = $source === 'corporate meet_and_greet' ? 'Meet & Greet' : 'Corporate';
     return [
@@ -26,6 +29,7 @@ function normalizeCorporateRide(array $row): array {
         'fare'           => $row['fare_eur'] ?? 0,
         'status'         => $status,
         'category'       => $category,
+        'driver_id'      => (string)($row['driver_id'] ?? ''),
     ];
 }
 function isCorporateSource(array $row): bool {

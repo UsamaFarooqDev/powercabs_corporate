@@ -19,7 +19,10 @@ $pageTitle     = 'Dashboard';
 
 function normalizeCorporateRide(array $row): array {
   $statusRaw = (string)($row['status'] ?? '');
-  $status = trim($statusRaw) === '' ? 'Pending' : ucwords(str_replace('_', ' ', strtolower($statusRaw)));
+  // Driver app / dispatcher write lowercase statuses ('canceled', 'enroute', ...).
+  $statusKey = strtolower(trim($statusRaw));
+  $statusMap = ['' => 'Pending', 'canceled' => 'Cancelled', 'cancelled' => 'Cancelled', 'enroute' => 'En Route', 'en_route' => 'En Route'];
+  $status = $statusMap[$statusKey] ?? ucwords(str_replace('_', ' ', $statusKey));
   $source = strtolower(trim((string)($row['source'] ?? '')));
   $category = $source === 'corporate meet_and_greet' ? 'Meet & Greet' : 'Corporate';
   return [
@@ -32,6 +35,7 @@ function normalizeCorporateRide(array $row): array {
     'fare' => $row['fare_eur'] ?? 0,
     'status' => $status,
     'category' => $category,
+    'driver_id' => (string)($row['driver_id'] ?? ''),
   ];
 }
 function isCorporateSource(array $row): bool {
@@ -223,6 +227,7 @@ try {
                 <th>Cost</th>
                 <th>Category</th>
                 <th>Status</th>
+                <th>Driver</th>
               </tr>
             </thead>
             <tbody id="rides-body">
@@ -230,7 +235,7 @@ try {
                 $status = $r['status'] ?? '';
                 $badgeClass = match($status) {
                   'Completed'   => 'badge-completed',
-                  'In Progress' => 'badge-inprogress',
+                  'In Progress', 'Assigned', 'En Route', 'Arrived' => 'badge-inprogress',
                   'Pending'     => 'badge-pending',
                   'Scheduled'   => 'badge-scheduled',
                   'Cancelled'   => 'badge-cancelled',
@@ -239,6 +244,9 @@ try {
                 $badgeIcon = match($status) {
                   'Completed'   => 'bi-check-lg',
                   'In Progress' => 'bi-arrow-repeat',
+                  'Assigned'    => 'bi-person-check',
+                  'En Route'    => 'bi-car-front',
+                  'Arrived'     => 'bi-geo-alt',
                   'Pending'     => 'bi-clock',
                   'Scheduled'   => 'bi-calendar-check',
                   'Cancelled'   => 'bi-x-lg',
@@ -271,6 +279,15 @@ try {
                   <?php endif; ?>
                 </td>
                 <td><span class="badge-status <?= $badgeClass ?>" title="<?= htmlspecialchars($status) ?>"><i class="bi <?= $badgeIcon ?>"></i></span></td>
+                <td>
+                  <?php if (in_array($status, ['Assigned', 'En Route', 'Arrived', 'In Progress', 'Dropoff Requested', 'Completed'], true)): ?>
+                    <button type="button" class="btn-driver-info" data-ride-id="<?= htmlspecialchars((string)($r['id'] ?? '')) ?>" title="View driver &amp; vehicle details">
+                      <i class="bi bi-person-badge"></i> Driver
+                    </button>
+                  <?php else: ?>
+                    <span class="text-muted">—</span>
+                  <?php endif; ?>
+                </td>
               </tr>
               <?php endforeach; ?>
             </tbody>
@@ -300,6 +317,15 @@ try {
         document.querySelector('.sidebar')?.classList.remove('active');
       }
     });
+  </script>
+
+  <?php require __DIR__ . '/modules/driver-info-modal.php'; ?>
+  <script>
+    // realtime-rides.js appends this cell to every re-rendered row (Driver column).
+    window.rideRowExtraCells = function (ride) {
+      const btn = window.pcDriverInfoButtonHtml ? window.pcDriverInfoButtonHtml(ride) : '';
+      return `<td class='py-3'>${btn || '<span class="text-muted">—</span>'}</td>`;
+    };
   </script>
 
   <script>

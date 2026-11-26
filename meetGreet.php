@@ -758,6 +758,8 @@ $airports = [
     }
     .mg-pax-card.is-selected .pax-ic { background: #fff4eb; color: #f37a20; }
     .mg-pax-card .pax-nm { font-size: .82rem; font-weight: 600; color: #0f172a; }
+    /* Google Places suggestions must sit above cards / sticky summary. */
+    .pac-container { z-index: 2000 !important; }
   </style>
 </head>
 <body>
@@ -774,13 +776,13 @@ $airports = [
           <div>
             <span class="mg-hero-badge"><i class="bi bi-star-fill"></i> Premium Transfer Service</span>
             <div class="mg-hero-title">Airport Meet &amp; Greet</div>
-            <div class="mg-hero-sub">A premium, pre-booked airport transfer service for your employees, clients, and VIP guests — delivered by professional drivers who provide a personalised meet-and-greet with a name placard, assist with luggage, and monitor flights in real time to ensure a smooth and punctual arrival. For VIP collections, our limousine service features professionally dressed chauffeurs; simply select the limousine option for this elevated experience.</div>
+            <div class="mg-hero-sub">A premium, pre-booked airport transfer service for your employees, clients, and VIP guests — delivered by professional drivers who provide a personalised meet-and-greet with a name on a welcome board, assist with luggage, and monitor flights in real time to ensure a smooth and punctual arrival. For VIP collections, our limousine service features professionally dressed chauffeurs; simply select the limousine option for this elevated experience.</div>
           </div>
         </div>
 
         <div class="mg-hero-footer">
           <div class="mg-hero-pills">
-            <span class="mg-hero-pill"><i class="bi bi-person-vcard-fill"></i> Personal name placard</span>
+            <span class="mg-hero-pill"><i class="bi bi-person-vcard-fill"></i> Personal welcome board</span>
             <span class="mg-hero-pill"><i class="bi bi-bag-fill"></i> Luggage assistance</span>
             <span class="mg-hero-pill"><i class="bi bi-broadcast"></i> Live flight tracking</span>
             <span class="mg-hero-pill"><i class="bi bi-stopwatch"></i> 60-min free wait</span>
@@ -944,7 +946,7 @@ $airports = [
           </div>
 
           <!-- Airport -->
-          <div class="card mg-card border-0 mb-4">
+          <div class="card mg-card border-0 mb-4" id="mgAirportCard">
             <div class="card-body p-4">
               <div class="mb-3">
                 <h6 class="mg-card-title mb-0">Airport</h6>
@@ -984,20 +986,20 @@ $airports = [
                   </select>
                 </div>
                 <div class="col-md-6">
-                  <label class="mg-label" for="placard" id="placardLabel">Name on Placard</label>
+                  <label class="mg-label" for="placard" id="placardLabel">Name on Welcome Board</label>
                   <div class="mg-input-prefix">
                     <i class="bi bi-person-vcard pre-ic"></i>
                     <input type="text" id="placard" name="placard" class="mg-input"
                            placeholder="e.g. Dr. Mustafa Khan / Acme Ltd"/>
                   </div>
-                  <div class="mg-help-text">Shown by the driver at arrivals.</div>
+                  <div class="mg-help-text" id="placardHelp">Held up by the driver at arrivals.</div>
                 </div>
               </div>
             </div>
           </div>
 
           <!-- Flight -->
-          <div class="card mg-card border-0 mb-4">
+          <div class="card mg-card border-0 mb-4" id="mgFlightCard">
             <div class="card-body p-4">
               <div class="mb-3">
                 <h6 class="mg-card-title mb-0">Flight Details</h6>
@@ -1027,8 +1029,8 @@ $airports = [
             </div>
           </div>
 
-          <!-- Address + map + fare -->
-          <div class="card mg-card border-0 mb-4">
+          <!-- Address (Arrival: drop-off, shown after Flight · Departure: pickup, moved above Airport by JS) -->
+          <div class="card mg-card border-0 mb-4" id="mgAddressCard">
             <div class="card-body p-4">
               <div class="mb-3">
                 <h6 class="mg-card-title mb-0" id="addressCardTitle">Drop-off Address</h6>
@@ -1041,11 +1043,23 @@ $airports = [
                   <div class="mg-input-prefix">
                     <i class="bi bi-geo-alt pre-ic"></i>
                     <input type="text" id="address" name="address" class="mg-input"
-                           placeholder="Hotel name, office or full street address" autocomplete="off" required/>
+                           placeholder="Search hotel, office or street address" autocomplete="off" required/>
                   </div>
-                  <div class="mg-help-text">Type to search &mdash; places will auto-suggest.</div>
+                  <div class="mg-help-text" id="addressHelp">Start typing and pick an address from the Google suggestions.</div>
                 </div>
+              </div>
+            </div>
+          </div>
 
+          <!-- Route map + fare -->
+          <div class="card mg-card border-0 mb-4" id="mgRouteCard">
+            <div class="card-body p-4">
+              <div class="mb-3">
+                <h6 class="mg-card-title mb-0">Route &amp; Fare</h6>
+                <span class="mg-card-sub d-block mt-1">Calculated from the airport and the address above.</span>
+              </div>
+
+              <div class="row g-3">
                 <div class="col-md-12">
                   <div class="mg-map-wrap" id="mgMapWrap">
                     <div id="mgMap"></div>
@@ -1211,7 +1225,7 @@ $airports = [
           <div class="row-line"><span class="k">Terminal</span>    <span class="v muted" id="sumTerminal">Driver decides</span></div>
           <div class="row-line"><span class="k">Ride Type</span>   <span class="v" id="sumRideType"><?= htmlspecialchars($defaultRideType) ?></span></div>
           <div class="row-line"><span class="k">Pax / Bags</span>  <span class="v" id="sumPaxBags">1 pax · 2 bags</span></div>
-          <div class="row-line"><span class="k">Placard</span>     <span class="v muted" id="sumPlacard">—</span></div>
+          <div class="row-line"><span class="k" id="sumPlacardKey">Welcome Board</span>     <span class="v muted" id="sumPlacard">—</span></div>
           <div class="row-line"><span class="k">Distance</span>    <span class="v muted" id="sumDistance">—</span></div>
           <div class="row-line"><span class="k">Fare (incl. 10%)</span> <span class="v-fare" id="sumFare">€—</span></div>
         </div>
@@ -1227,7 +1241,7 @@ $airports = [
             <div class="mg-incl-item">
               <span class="ic"><i class="bi bi-person-vcard-fill"></i></span>
               <div class="info">
-                <div class="ttl">Personalised name placard</div>
+                <div class="ttl">Personalised welcome board</div>
                 <div class="sub">Driver greets the passenger by name at arrivals.</div>
               </div>
             </div>
@@ -1483,8 +1497,16 @@ $airports = [
         if (radio) radio.checked = true;
         applyServiceType(card.dataset.value);
         refreshSummary();
+        // Direction flips (airport→address vs address→airport) — redraw route & fare.
+        recomputeRoute();
       });
     });
+
+    const mgAddressCard = document.getElementById('mgAddressCard');
+    const mgAirportCard = document.getElementById('mgAirportCard');
+    const mgRouteCard   = document.getElementById('mgRouteCard');
+    const placardHelp   = document.getElementById('placardHelp');
+    const sumPlacardKey = document.getElementById('sumPlacardKey');
 
     function applyServiceType(value) {
       const isArrival = value === 'Arrival';
@@ -1495,7 +1517,17 @@ $airports = [
       addrLabel.textContent     = isArrival ? 'Drop-off Address' : 'Pickup Address';
       sumAddrKey.textContent    = isArrival ? 'Drop-off' : 'Pickup';
       flightTimeLabel.textContent = isArrival ? 'Arrival Date & Time' : 'Departure Date & Time';
-      placardLabel.textContent  = isArrival ? 'Name on Placard' : 'Reference / Name (optional)';
+      placardLabel.textContent  = isArrival ? 'Name on Welcome Board' : 'Reference / Name (optional)';
+      if (placardHelp)   placardHelp.textContent   = isArrival ? 'Held up by the driver at arrivals.' : 'Optional reference for the driver.';
+      if (sumPlacardKey) sumPlacardKey.textContent = isArrival ? 'Welcome Board' : 'Reference';
+
+      // Form order follows the journey:
+      //   Arrival   → Airport (pickup) … Flight → Drop-off address
+      //   Departure → Pickup address → Airport (drop-off) … Flight
+      if (mgAddressCard && mgAirportCard && mgRouteCard) {
+        const anchor = isArrival ? mgRouteCard : mgAirportCard;
+        anchor.parentNode.insertBefore(mgAddressCard, anchor);
+      }
 
       summaryTag.textContent = value;
       summaryTag.classList.toggle('mg-tag-arrival',   isArrival);
@@ -1633,16 +1665,47 @@ $airports = [
       mgDirSvc = new google.maps.DirectionsService();
       mgDirRen = new google.maps.DirectionsRenderer({ map: mgMap, suppressMarkers: false });
 
-      mgAddrAuto = new google.maps.places.Autocomplete(addressInput);
+      mgAddrAuto = new google.maps.places.Autocomplete(addressInput, {
+        fields: ['formatted_address', 'geometry', 'name'],
+      });
       mgAddrAuto.addListener('place_changed', () => {
         const place = mgAddrAuto.getPlace();
-        if (place && place.formatted_address) addressInput.value = place.formatted_address;
-        mgAddrLatLng = (place && place.geometry) ? place.geometry.location : null;
+        if (!place || !place.geometry) {
+          // User pressed Enter on free text without choosing a suggestion.
+          mgAddrLatLng = null;
+          setAddressPicked(false);
+          renderFareEmpty();
+          return;
+        }
+        // Keep the place name for hotels/offices ("The Shelbourne, 27 St Stephen's Green, …").
+        const fa = place.formatted_address || '';
+        addressInput.value = place.name && fa && !fa.startsWith(place.name) ? `${place.name}, ${fa}` : (fa || place.name || addressInput.value);
+        mgAddrLatLng = place.geometry.location;
+        setAddressPicked(true);
+        refreshSummary();
         recomputeRoute();
       });
-      addressInput.addEventListener('blur',  recomputeRoute);
-      addressInput.addEventListener('change', recomputeRoute);
+      // Typing after a pick invalidates it — the address must come from a Google suggestion.
+      addressInput.addEventListener('input', () => {
+        if (mgAddrLatLng) {
+          mgAddrLatLng = null;
+          setAddressPicked(false);
+          currentDistanceKm = null; currentDurationMin = null; currentRouteCoords = null;
+          renderFareEmpty();
+        }
+      });
+      // Stop Enter in the suggestions list from submitting the form.
+      addressInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
     };
+
+    function setAddressPicked(ok) {
+      const help = document.getElementById('addressHelp');
+      if (!help) return;
+      help.textContent = ok
+        ? 'Address confirmed from Google Maps.'
+        : 'Start typing and pick an address from the Google suggestions.';
+      help.style.color = ok ? '#15803d' : '';
+    }
 
     function getAirportCoords() {
       const card = document.querySelector('.mg-airport-card.is-selected');
@@ -1657,16 +1720,16 @@ $airports = [
     function recomputeRoute() {
       if (!mgMap || !mgDirSvc || !mgDirRen) return;
       const apc = getAirportCoords();
-      const addr = (addressInput.value || '').trim();
-      if (!apc || !addr) {
-        currentDistanceKm = null; currentDurationMin = null;
+      // Only route to an address picked from Google suggestions (has coordinates).
+      if (!apc || !mgAddrLatLng) {
+        currentDistanceKm = null; currentDurationMin = null; currentRouteCoords = null;
         renderFareEmpty();
         return;
       }
       const isArrival = getServiceType() === 'Arrival';
       // Arrival: airport → address. Departure: address → airport.
-      const origin      = isArrival ? new google.maps.LatLng(apc.lat, apc.lng) : (mgAddrLatLng || addr);
-      const destination = isArrival ? (mgAddrLatLng || addr) : new google.maps.LatLng(apc.lat, apc.lng);
+      const origin      = isArrival ? new google.maps.LatLng(apc.lat, apc.lng) : mgAddrLatLng;
+      const destination = isArrival ? mgAddrLatLng : new google.maps.LatLng(apc.lat, apc.lng);
 
       mgDirSvc.route({
         origin, destination,
@@ -1843,7 +1906,11 @@ $airports = [
       }
       if (!flightNo.value.trim()) { flightNo.focus(); return; }
       if (!flightTime.value)      { flightTime.focus(); return; }
-      if (!addressInput.value.trim()) { addressInput.focus(); return; }
+      if (!addressInput.value.trim() || !mgAddrLatLng) {
+        showToast?.(`Please pick the ${getServiceType() === 'Arrival' ? 'drop-off' : 'pickup'} address from the Google suggestions.`, 'error');
+        addressInput.focus();
+        return;
+      }
       if (currentDistanceKm == null) {
         showToast?.('Please pick an airport and an address so we can calculate fare.', 'error');
         return;
@@ -1963,6 +2030,8 @@ $airports = [
       currentDistanceKm = null;
       currentDurationMin = null;
       mgAddrLatLng = null;
+      currentRouteCoords = null;
+      setAddressPicked(false);
       mgMapWrap?.classList.remove('has-route');
       try { mgDirRen?.set('directions', null); } catch (_) {}
       renderFareEmpty();
