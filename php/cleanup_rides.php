@@ -5,11 +5,17 @@
  * than CLEANUP_GRACE_SECONDS ago.
  *
  * Why the grace window: "Book Now" stores pickup time = the moment of booking,
- * and `enroute_at` holds the browser's wall-clock digits (not true UTC). With
- * no grace, every Book Now ride was already "in the past" on the next page
- * load and got cancelled before the dispatcher could assign a driver.
+ * so with no grace every Book Now ride would already be "in the past" on the
+ * next page load and get cancelled before the dispatcher could assign a driver.
+ *
+ * scheduled_at / enroute_at hold true UTC instants (see the pickup-time
+ * contract in auth/supabase.php), so they compare directly against time().
  */
 session_start();
+// Read-only use of the session: release its file lock now so this request
+// does not serialise the page's other AJAX calls (and page loads) behind
+// its Supabase round-trips. $_SESSION stays readable after this.
+session_write_close();
 require_once __DIR__ . '/../auth/supabase.php';
 
 header('Content-Type: application/json');
@@ -26,13 +32,12 @@ $cutoff = time() - CLEANUP_GRACE_SECONDS;
 
 try {
     $supabase = new SupabaseClient(true);
-    $rows = $supabase->select('rides', ['cid' => $cid], 'id,status,source,driver_id,enroute_at', 'enroute_at.asc');
+    $rows = $supabase->select('rides', ['cid' => $cid], 'id,status,source,cid,booking_label,meta,driver_id,scheduled_at,enroute_at,created_at', 'created_at.asc');
 
     $cancelled = 0;
     foreach ($rows as $r) {
         // Never touch driver-app / dispatcher rides that happen to share the cid.
-        $source = strtolower(trim((string)($r['source'] ?? '')));
-        if (!in_array($source, ['corporate', 'corporate meet_and_greet'], true)) continue;
+        if (corporate_ride_kind($r) === null) continue;
 
         $status = strtolower(trim((string)($r['status'] ?? '')));
         if (!in_array($status, ['pending', 'scheduled', 'searching'], true)) continue;
@@ -40,11 +45,10 @@ try {
         // A driver is already attached — leave it to the driver/dispatcher.
         if (!empty($r['driver_id'])) continue;
 
-        $pt = (string)($r['enroute_at'] ?? '');
+        $pt = corporate_ride_pickup_instant($r);
         if ($pt === '') continue;
 
-        // enroute_at holds wall-clock digits; compare them as such (drop the +00:00).
-        $ts = strtotime(substr(preg_replace('/[T]/', ' ', $pt), 0, 19));
+        $ts = strtotime($pt); // offset-bearing UTC instant
         if ($ts === false || $ts >= $cutoff) continue;
 
         $supabase->update('rides', ['id' => $r['id'], 'cid' => $cid], ['status' => 'Cancelled']);

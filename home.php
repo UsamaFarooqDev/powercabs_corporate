@@ -17,42 +17,15 @@ $rides         = [];
 $ridesFetchError = '';
 $pageTitle     = 'Dashboard';
 
-function normalizeCorporateRide(array $row): array {
-  $statusRaw = (string)($row['status'] ?? '');
-  // Driver app / dispatcher write lowercase statuses ('canceled', 'enroute', ...).
-  $statusKey = strtolower(trim($statusRaw));
-  $statusMap = ['' => 'Pending', 'canceled' => 'Cancelled', 'cancelled' => 'Cancelled', 'enroute' => 'En Route', 'en_route' => 'En Route'];
-  $status = $statusMap[$statusKey] ?? ucwords(str_replace('_', ' ', $statusKey));
-  $source = strtolower(trim((string)($row['source'] ?? '')));
-  $category = $source === 'corporate meet_and_greet' ? 'Meet & Greet' : 'Corporate';
-  return [
-    'id' => (string)($row['id'] ?? ''),
-    'employee' => $row['employee'] ?? '',
-    'pickup' => $row['pickup_addr'] ?? '',
-    'destination' => $row['dest_addr'] ?? '',
-    'pickupTime' => $row['enroute_at'] ?? ($row['created_at'] ?? ''),
-    'vehicle_number' => $row['vehicle_number'] ?? 'N/A',
-    'fare' => $row['fare_eur'] ?? 0,
-    'status' => $status,
-    'category' => $category,
-    'driver_id' => (string)($row['driver_id'] ?? ''),
-  ];
-}
-function isCorporateSource(array $row): bool {
-  $source = strtolower(trim((string)($row['source'] ?? '')));
-  return $source === 'corporate' || $source === 'corporate meet_and_greet';
-}
 
 $creditInfo = ['is_revenue' => false, 'balance' => 0.0, 'credits_earned' => 0.0, 'credits_used' => 0.0, 'month_label' => '', 'reset_date' => ''];
 
 try {
   $supabase = new SupabaseClient(true);
-  $rows     = $supabase->select('rides', ['cid' => $cid], '*', 'created_at.desc', 100);
-  $rows     = array_values(array_filter($rows, 'isCorporateSource'));
-  $rides    = array_map('normalizeCorporateRide', $rows);
+  $rides    = corporate_fetch_rides($supabase, $cid, 100);
   $total_ride = count($rides);
   foreach ($rides as $row) {
-    if (in_array($row['status'] ?? '', ['Pending', 'Scheduled'])) $pending_rides++;
+    if (in_array($row['status'] ?? '', ['Pending', 'Searching', 'Scheduled'])) $pending_rides++;
     if (($row['status'] ?? '') === 'Completed') $expense += floatval($row['fare'] ?? 0);
   }
   try {
@@ -124,6 +97,20 @@ try {
     }
     .rides-search:focus { border-color: #f37a20; box-shadow: 0 0 0 3px rgba(243,122,32,.12); }
 
+    /* Loyalty credits card: left-aligned stats */
+    .lc-stats { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; }
+    .lc-stat { text-align: left; padding: 2px 20px; border-left: 1px solid rgba(22,101,52,.18); min-width: 130px; }
+    .lc-stat:first-child { border-left: 0; padding-left: 0; }
+    .lc-stat-lbl { font-size: 11px; font-weight: 600; color: #166534; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 3px; }
+    .lc-stat-val { font-size: 1rem; font-weight: 700; color: #15803d; line-height: 1.2; }
+    .lc-reset-tip {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11.5px; font-weight: 600; color: #9a3412;
+      background: #fff7ed; border: 1px solid #fed7aa; border-radius: 999px; padding: 3px 10px;
+    }
+    @media (max-width: 575.98px) {
+      .lc-stat { padding: 6px 14px 6px 0; border-left: 0; min-width: 0; }
+    }
   </style>
 </head>
 <body>
@@ -169,23 +156,28 @@ try {
                 </div>
                 <div>
                   <div style="font-size:11px;font-weight:600;color:#15803d;text-transform:uppercase;letter-spacing:.06em">Loyalty Credits — <?= htmlspecialchars($creditInfo['month_label']) ?></div>
-                  <div style="font-size:1.4rem;font-weight:800;color:#15803d;line-height:1.1">€<?= number_format($creditInfo['balance'], 2) ?> available</div>
+                  <div class="d-flex align-items-center flex-wrap" style="gap:8px 10px">
+                    <div style="font-size:1.4rem;font-weight:800;color:#15803d;line-height:1.1">€<?= number_format($creditInfo['balance'], 2) ?> available</div>
+                    <?php if ($creditInfo['balance'] > 0): ?>
+                    <span class="lc-reset-tip"><i class="bi bi-hourglass-split"></i> Please use credits before it resets</span>
+                    <?php endif; ?>
+                  </div>
                 </div>
               </div>
-              <div class="d-flex gap-4 flex-wrap">
-                <div style="text-align:center">
-                  <div style="font-size:11px;color:#166534">Earned this month</div>
-                  <div style="font-size:1rem;font-weight:700;color:#15803d">€<?= number_format($creditInfo['credits_earned'], 2) ?></div>
+              <div class="lc-stats">
+                <div class="lc-stat">
+                  <div class="lc-stat-lbl">Earned this month</div>
+                  <div class="lc-stat-val">€<?= number_format($creditInfo['credits_earned'], 2) ?></div>
                 </div>
                 <?php if ($creditInfo['credits_used'] > 0): ?>
-                <div style="text-align:center">
-                  <div style="font-size:11px;color:#166534">Used this month</div>
-                  <div style="font-size:1rem;font-weight:700;color:#dc2626">-€<?= number_format($creditInfo['credits_used'], 2) ?></div>
+                <div class="lc-stat">
+                  <div class="lc-stat-lbl">Used this month</div>
+                  <div class="lc-stat-val" style="color:#dc2626">-€<?= number_format($creditInfo['credits_used'], 2) ?></div>
                 </div>
                 <?php endif; ?>
-                <div style="text-align:center">
-                  <div style="font-size:11px;color:#166534">Resets on</div>
-                  <div style="font-size:.9rem;font-weight:600;color:#15803d"><?= htmlspecialchars($creditInfo['reset_date']) ?></div>
+                <div class="lc-stat">
+                  <div class="lc-stat-lbl">Resets on</div>
+                  <div class="lc-stat-val"><?= htmlspecialchars($creditInfo['reset_date']) ?></div>
                 </div>
               </div>
               <a href="bookRide.php" class="btn btn-sm" style="background:#16a34a;color:#fff;border-radius:8px;padding:8px 18px;font-weight:600;white-space:nowrap">
@@ -227,6 +219,7 @@ try {
                 <th>Cost</th>
                 <th>Category</th>
                 <th>Status</th>
+                <th>Ride Details</th>
                 <th>Driver</th>
               </tr>
             </thead>
@@ -236,7 +229,7 @@ try {
                 $badgeClass = match($status) {
                   'Completed'   => 'badge-completed',
                   'In Progress', 'Assigned', 'En Route', 'Arrived' => 'badge-inprogress',
-                  'Pending'     => 'badge-pending',
+                  'Pending', 'Searching' => 'badge-pending',
                   'Scheduled'   => 'badge-scheduled',
                   'Cancelled'   => 'badge-cancelled',
                   default       => 'badge-pending',
@@ -248,6 +241,7 @@ try {
                   'En Route'    => 'bi-car-front',
                   'Arrived'     => 'bi-geo-alt',
                   'Pending'     => 'bi-clock',
+                  'Searching'   => 'bi-search',
                   'Scheduled'   => 'bi-calendar-check',
                   'Cancelled'   => 'bi-x-lg',
                   default       => 'bi-clock',
@@ -279,6 +273,7 @@ try {
                   <?php endif; ?>
                 </td>
                 <td><span class="badge-status <?= $badgeClass ?>" title="<?= htmlspecialchars($status) ?>"><i class="bi <?= $badgeIcon ?>"></i></span></td>
+                <td><?= corporate_ride_details_button_html($r) ?></td>
                 <td>
                   <?php if (in_array($status, ['Assigned', 'En Route', 'Arrived', 'In Progress', 'Dropoff Requested', 'Completed'], true)): ?>
                     <button type="button" class="btn-driver-info" data-ride-id="<?= htmlspecialchars((string)($r['id'] ?? '')) ?>" title="View driver &amp; vehicle details">
@@ -320,6 +315,7 @@ try {
   </script>
 
   <?php require __DIR__ . '/modules/driver-info-modal.php'; ?>
+  <?php require __DIR__ . '/modules/ride-details-modal.php'; ?>
   <script>
     // realtime-rides.js appends this cell to every re-rendered row (Driver column).
     window.rideRowExtraCells = function (ride) {

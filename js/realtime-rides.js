@@ -1,7 +1,7 @@
 (() => {
   const BC_NAME = 'powercab-corporate-rides';
   const LS_KEY = 'powercab_corporate_rides_refresh';
-  const RIDE_STATUS_KEY = 'powercab_corporate_ride_statuses_v1';
+  const RIDE_STATUS_KEY = 'powercab_corporate_ride_milestones_v2';
 
   const snapshotUrl = new URL('php/rides_snapshot.php', window.location.href).href;
 
@@ -22,37 +22,78 @@
     }
   }
 
+  function escapeHtml(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
   function rideLabel(ride) {
     const name = (ride && ride.employee) ? String(ride.employee).trim() : '';
     if (name) return `${name}'s`;
     const pickup = (ride && ride.pickup) ? String(ride.pickup).trim() : '';
-    if (pickup) return `${pickup} pickup`;
-    return 'Your';
+    if (pickup) return `the ${pickup} pickup`;
+    return 'your';
   }
 
-  function notifyAssignedRides(rides) {
+  function capitalise(str) {
+    return str ? str.charAt(0).toUpperCase() + str.slice(1) : str;
+  }
+
+  // Milestones that raise a toast, how long it stays on screen (ms) and its
+  // text. A milestone counts as reached when its checkpoint exists OR the
+  // ride's status says so (older driver-app builds don't always write
+  // checkpoints).
+  const MILESTONES = {
+    accepted: {
+      statuses: ['Assigned', 'Arrived', 'En Route', 'In Progress', 'Completed'],
+      type: 'success', delay: 10000,
+      text: (r, d) => `${d ? `Driver <strong>${escapeHtml(d)}</strong>` : 'A driver'} has been assigned to ${escapeHtml(rideLabel(r))} ride.`,
+    },
+    arrived: {
+      statuses: ['Arrived', 'En Route', 'In Progress', 'Completed'],
+      type: 'warning', delay: 10000,
+      text: (r, d) => `${d ? `Driver <strong>${escapeHtml(d)}</strong>` : 'The driver'} has arrived at the pickup for ${escapeHtml(rideLabel(r))} ride.`,
+    },
+    completed: {
+      statuses: ['Completed'],
+      type: 'success', delay: 12000,
+      text: (r) => `${escapeHtml(capitalise(rideLabel(r)))} ride has been completed.`,
+    },
+  };
+
+  function reachedMilestones(ride) {
+    const keys = new Set((ride.timeline || []).map((t) => t.key));
+    return Object.keys(MILESTONES).filter((m) => keys.has(m) || MILESTONES[m].statuses.includes(ride.status || ''));
+  }
+
+  function notifyRideMilestones(rides) {
     const prev = readStoredRideStatuses();
     const next = {};
     (rides || []).forEach((r) => {
-      if (r && r.id != null) next[String(r.id)] = r.status || '';
+      if (r && r.id != null) next[String(r.id)] = reachedMilestones(r);
     });
 
-    // Only fire notifications after we've seen an initial snapshot — avoids
-    // notifying for rides that were already assigned before the user opened the page.
-    if (prev && typeof window.showPersistentNotification === 'function') {
+    // Only notify after an initial snapshot has been seen, so opening the
+    // page doesn't replay toasts for rides that were already assigned/finished.
+    if (prev && typeof showToast === 'function') {
       (rides || []).forEach((r) => {
         if (!r || r.id == null) return;
         const key = String(r.id);
-        const before = prev[key];
-        const after = r.status || '';
-        if (before === 'Pending' && after === 'Assigned') {
-          window.showPersistentNotification({
-            id: 'ride-assigned-' + key,
-            title: 'Driver Assigned',
-            message: `${rideLabel(r)} ride has been assigned a driver.`,
-            type: 'success'
-          });
-        }
+        const before = Array.isArray(prev[key]) ? prev[key] : [];
+        next[key].filter((m) => !before.includes(m)).forEach((m) => {
+          const cfg = MILESTONES[m];
+          showToast(cfg.text(r, r.driver_name || ''), cfg.type, { delay: cfg.delay });
+          // Keep the bottom-left record for "assigned" so it survives a reload.
+          if (m === 'accepted' && typeof window.showPersistentNotification === 'function') {
+            window.showPersistentNotification({
+              id: 'ride-assigned-' + key,
+              title: 'Driver Assigned',
+              message: `${r.driver_name ? 'Driver ' + r.driver_name : 'A driver'} has been assigned to ${rideLabel(r)} ride.`,
+              type: 'success'
+            });
+          }
+        });
       });
     }
 
@@ -103,6 +144,7 @@
         <td class='py-3' style='font-size: 14px;'>€${ride.fare || 0}</td>
         <td class='py-3' style='font-size: 14px;'>${categoryBadge(ride.category || 'Corporate')}</td>
         <td class='py-3' style='font-size: 14px;'><span class="${statusClass(ride.status || '')}">${ride.status || ''}</span></td>
+        <td class='py-3'>${window.pcRideDetailsButtonHtml ? window.pcRideDetailsButtonHtml(ride) : ''}</td>
         ${extra}
       </tr>
     `;
@@ -190,8 +232,11 @@
       .then((data) => {
         if (!data || !data.success) return;
         try {
-          notifyAssignedRides(data.rides || []);
+          notifyRideMilestones(data.rides || []);
+          rememberRideSignatures(data.rides || []);
           renderRides(data.rides || []);
+          // Keeps an open Ride details modal live (modules/ride-details-modal.php).
+          if (typeof window.pcRideDetailsUpdate === 'function') window.pcRideDetailsUpdate(data.rides || []);
           setStats(data.stats || {});
         } catch (e) {
           console.error('[RealtimeRides] render error:', e);
@@ -207,6 +252,45 @@
           setTimeout(doFetchSnapshot, wait);
         }
       });
+  }
+
+  // ── Change detection for Realtime events ──
+  // The driver app updates driver_lat/lng on an active ride every few
+  // seconds. Those GPS pings change nothing this table shows, so they must
+  // not trigger a snapshot fetch; status / driver / cab / checkpoint changes
+  // must, immediately.
+  const rideSignatures = new Map();
+  let hasActiveRide = false;
+  const STATUS_TO_RAW = { 'En Route': 'enroute', 'In Progress': 'in_progress' };
+  function makeSignature(statusRaw, driverId, vehicle, cpKeys) {
+    return [String(statusRaw || '').toLowerCase(), driverId || '', vehicle || '', cpKeys.slice().sort().join(',')].join('|');
+  }
+  function signatureOfRow(row) {
+    let cps = row.checkpoints;
+    if (typeof cps === 'string') { try { cps = JSON.parse(cps); } catch (_) { cps = null; } }
+    const keys = cps && typeof cps === 'object' && !Array.isArray(cps)
+      ? Object.keys(cps).filter((k) => cps[k] && cps[k].at)
+      : [];
+    return makeSignature(row.status, row.driver_id, row.vehicle_number, keys);
+  }
+  function rememberRideSignatures(rides) {
+    rideSignatures.clear();
+    hasActiveRide = false;
+    (rides || []).forEach((r) => {
+      const keys = (r.timeline || []).filter((t) => t.at).map((t) => t.key);
+      const statusRaw = STATUS_TO_RAW[r.status] || r.status;
+      const vehicle = r.vehicle_number === 'N/A' ? '' : r.vehicle_number;
+      rideSignatures.set(String(r.id), makeSignature(statusRaw, r.driver_id, vehicle, keys));
+      if (['Assigned', 'Arrived', 'En Route', 'In Progress'].includes(r.status)) hasActiveRide = true;
+    });
+  }
+  function onRealtimeChange(payload) {
+    const row = payload && payload.new;
+    if (payload && payload.eventType === 'UPDATE' && row && row.id != null && 'status' in row) {
+      const known = rideSignatures.get(String(row.id));
+      if (known !== undefined && known === signatureOfRow(row)) return; // GPS-only update
+    }
+    refreshRides();
   }
 
   function refreshRides() {
@@ -239,10 +323,21 @@
       pollMs = rawPoll;
     }
     if (pollMs > 0) {
+      // Safety net only (Realtime is the primary trigger). Tighter while a
+      // driver is on a ride, so timeline steps never lag far behind.
+      const ACTIVE_POLL_MS = 15000;
+      let lastPollAt = Date.now();
       setInterval(() => {
         if (document.visibilityState === 'hidden') return;
+        const due = hasActiveRide ? Math.min(ACTIVE_POLL_MS, pollMs) : pollMs;
+        if (Date.now() - lastPollAt < due) return;
+        lastPollAt = Date.now();
         refreshRides();
-      }, pollMs);
+      }, 5000);
+      // Catch up straight away when the tab comes back into view.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') refreshRides();
+      });
     }
 
     try {
@@ -277,8 +372,10 @@
             event: '*',
             schema: 'public',
             table: 'rides',
+            // Only this company's rides (was: every ride on the platform).
+            filter: `cid=eq.${cfg.cid}`,
           },
-          () => refreshRides()
+          onRealtimeChange
         )
         .subscribe((status) => {
           if (status === 'SUBSCRIBED' && firstSubscribed) {

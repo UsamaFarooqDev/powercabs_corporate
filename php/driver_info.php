@@ -7,6 +7,10 @@
  * licence numbers, documents, IBAN, PPSN etc. from the drivers table.
  */
 session_start();
+// Read-only use of the session: release its file lock now so this request
+// does not serialise the page's other AJAX calls (and page loads) behind
+// its Supabase round-trips. $_SESSION stays readable after this.
+session_write_close();
 require_once __DIR__ . '/../auth/supabase.php';
 
 header('Content-Type: application/json');
@@ -30,10 +34,9 @@ try {
     $supabase = new SupabaseClient(true);
 
     // Ownership check: ride must belong to this company and be a corporate booking.
-    $rides = $supabase->select('rides', ['id' => $rideId, 'cid' => $cid], 'id,status,source,driver_id,vehicle_number', null, 1);
+    $rides = $supabase->select('rides', ['id' => $rideId, 'cid' => $cid], 'id,status,source,cid,booking_label,meta,driver_id,vehicle_number', null, 1);
     $ride  = $rides[0] ?? null;
-    $source = strtolower(trim((string)($ride['source'] ?? '')));
-    if (!$ride || !in_array($source, ['corporate', 'corporate meet_and_greet'], true)) {
+    if (!$ride || corporate_ride_kind($ride) === null) {
         echo json_encode(['success' => false, 'message' => 'Ride not found.']);
         exit;
     }

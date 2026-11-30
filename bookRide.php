@@ -1,6 +1,7 @@
 <?php
 session_start();
 require_once __DIR__ . '/auth/supabase.php';
+require_once __DIR__ . '/auth/fare_calculator.php';
 if (!isset($_SESSION['user'])) {
   header("Location: login.php");
   exit;
@@ -21,6 +22,9 @@ try {
 } catch (Throwable $e) {
   $employees = [];
 }
+// Live pricing_config rows for the on-screen estimate (js/fare_calculator.js).
+// save_ride.php recomputes the fare from the same table on submit.
+$pricingMap = corporate_load_pricing_config_map($supabase ?? new SupabaseClient(true));
 
 /**
  * Turn whatever the DB stores in the icon column into renderable HTML.
@@ -130,6 +134,36 @@ $defaultRideType = $rideTypes[0]['value'] ?? 'Economy';
     }
 
     .br-field { display: flex; align-items: center; gap: .85rem; }
+
+    /* Loyalty credits panel (Payment) */
+    .br-credit {
+      margin-top: .75rem; border-radius: 10px; overflow: hidden;
+      border: 1px solid #bbf7d0; background: #f0fdf4;
+    }
+    .br-credit.is-empty { border-color: #e5e7eb; background: #fafafa; }
+    .br-credit-main { display: flex; align-items: center; gap: .75rem; padding: .75rem .9rem; }
+    .br-credit-icon {
+      flex-shrink: 0; width: 36px; height: 36px; border-radius: 50%;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: #dcfce7; color: #16a34a; font-size: 1rem;
+    }
+    .br-credit.is-empty .br-credit-icon { background: #f3f4f6; color: #9ca3af; }
+    .br-credit-amount { font-size: 1rem; font-weight: 700; color: #166534; line-height: 1.2; }
+    .br-credit-amount span { font-size: 12.5px; font-weight: 500; color: #15803d; }
+    .br-credit.is-empty .br-credit-amount { color: #374151; font-size: .9rem; }
+    .br-credit.is-empty .br-credit-amount span { color: #6b7280; }
+    .br-credit-sub { font-size: 12px; color: #4b5563; margin-top: 2px; }
+    .br-credit-sub i { margin-right: 2px; }
+    .br-credit-warn, .br-credit-note {
+      display: flex; gap: .5rem; align-items: flex-start;
+      padding: .55rem .9rem; font-size: 12px; line-height: 1.45;
+      border-top: 1px solid rgba(0,0,0,.06);
+    }
+    .br-credit-warn { background: #fef2f2; color: #b91c1c; }
+    .br-credit-note { background: #fff; color: #4b5563; }
+    .br-credit-note i { color: #f37a20; margin-top: 1px; }
+    .br-credit-note a { color: #c2410c; font-weight: 600; text-decoration: none; }
+    .br-credit-note a:hover { text-decoration: underline; }
 
     .br-label {
       flex-shrink: 0;
@@ -421,6 +455,13 @@ $defaultRideType = $rideTypes[0]['value'] ?? 'Economy';
                   <input type="text" class="form-control" id="guestPhone" name="guestPhone"
                          placeholder="Contact number (optional)"/>
                 </div>
+                <hr class="br-divider">
+                <div class="br-field mb-0">
+                  <label class="br-label" for="guestCount">Number of Guests</label>
+                  <input type="number" class="form-control" id="guestCount" name="guestCount"
+                         min="1" max="7" value="1" inputmode="numeric"/>
+                </div>
+                <div id="partySummary" class="text-muted" style="font-size:12.5px;margin-top:6px"></div>
               </div>
 
               <hr class="br-divider">
@@ -467,7 +508,7 @@ $defaultRideType = $rideTypes[0]['value'] ?? 'Economy';
                 <input type="datetime-local" class="form-control" name="pickupTime" id="pickupTime"/>
               </div>
               <div id="scheduleDateTimeHint" style="display:none;font-size:12px;color:#9ca3af;margin:-2px 0 0 138px;">
-                Pick a future date &amp; time, then confirm below.
+                Pick a future date &amp; time (Irish time), then press <strong>Confirm Schedule</strong>.
               </div>
 
               <hr class="br-divider" id="scheduleDateTimeDivider" style="display:none">
@@ -483,23 +524,39 @@ $defaultRideType = $rideTypes[0]['value'] ?? 'Economy';
                   </option>
                   <?php endif; ?>
                 </select>
-                <?php if ($creditInfo['is_revenue']): ?>
-                <div id="creditBalanceHint" style="margin-top:8px;padding:10px 14px;border-radius:8px;font-size:12.5px;<?= $creditInfo['balance'] > 0 ? 'background:#f0fdf4;border:1px solid #86efac;color:#166534' : 'background:#fafafa;border:1px solid #e5e7eb;color:#6b7280' ?>">
-                  <i class="bi bi-gift-fill me-1" style="color:<?= $creditInfo['balance'] > 0 ? '#16a34a' : '#9ca3af' ?>"></i>
-                  <?php if ($creditInfo['balance'] > 0): ?>
-                    <strong>€<?= number_format($creditInfo['balance'], 2) ?></strong> credits available — resets <?= htmlspecialchars($creditInfo['reset_date']) ?>
-                  <?php else: ?>
-                    No credits available this month yet
-                    <?php if ($creditInfo['credits_earned'] > 0): ?>
-                      (€<?= number_format($creditInfo['credits_earned'], 2) ?> earned, €<?= number_format($creditInfo['credits_used'], 2) ?> used)
-                    <?php endif; ?>
-                  <?php endif; ?>
-                </div>
-                <div id="creditInsufficientHint" style="display:none;margin-top:6px;padding:8px 12px;border-radius:8px;font-size:12px;background:#fef2f2;border:1px solid #fca5a5;color:#dc2626">
-                  <i class="bi bi-exclamation-circle me-1"></i>Insufficient credits for this ride — please choose another payment method.
-                </div>
-                <?php endif; ?>
               </div>
+
+              <?php if ($creditInfo['is_revenue']): ?>
+              <?php $hasCredit = $creditInfo['balance'] > 0; ?>
+              <!-- Loyalty credits panel: full width under the Payment row -->
+              <div class="br-credit <?= $hasCredit ? 'is-available' : 'is-empty' ?>" id="creditBalanceHint">
+                <div class="br-credit-main">
+                  <span class="br-credit-icon"><i class="bi bi-gift-fill"></i></span>
+                  <div class="br-credit-text">
+                    <?php if ($hasCredit): ?>
+                      <div class="br-credit-amount">€<?= number_format($creditInfo['balance'], 2) ?> <span>credits available</span></div>
+                    <?php else: ?>
+                      <div class="br-credit-amount">No credits available <span>this month yet</span></div>
+                      <?php if ($creditInfo['credits_earned'] > 0): ?>
+                        <div class="br-credit-sub">€<?= number_format($creditInfo['credits_earned'], 2) ?> earned · €<?= number_format($creditInfo['credits_used'], 2) ?> used</div>
+                      <?php endif; ?>
+                    <?php endif; ?>
+                    <?php if ($creditInfo['reset_date'] !== ''): ?>
+                      <div class="br-credit-sub"><i class="bi bi-arrow-repeat"></i> Resets <?= htmlspecialchars($creditInfo['reset_date']) ?></div>
+                    <?php endif; ?>
+                  </div>
+                </div>
+                <div class="br-credit-warn" id="creditInsufficientHint" style="display:none">
+                  <i class="bi bi-exclamation-circle"></i>
+                  <span>Not enough credits to cover this ride. Please choose another payment method.</span>
+                </div>
+                <div class="br-credit-note">
+                  <i class="bi bi-info-circle"></i>
+                  <span>If your credit points are too low to cover a trip, redeem them by sending an email to
+                    <a href="mailto:accounts@powercabs.ie">accounts@powercabs.ie</a>.</span>
+                </div>
+              </div>
+              <?php endif; ?>
 
               <div class="alert d-none mt-4 mb-0" id="rideSummaryBar">
                 <div class="d-flex justify-content-between flex-wrap gap-2">
@@ -579,7 +636,9 @@ $defaultRideType = $rideTypes[0]['value'] ?? 'Economy';
       'resetDate'     => $creditInfo['reset_date'],
       'isRevenue'     => $creditInfo['is_revenue'],
     ]) ?>;
+    window.PC_PRICING = <?= json_encode((object) $pricingMap, JSON_HEX_TAG | JSON_HEX_AMP) ?>;
   </script>
+  <script src="js/fare_calculator.js"></script>
   <script src="js/bookride.js"></script>
   <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyB9ea0A-mjnD5iHfT9X8Dn5YYH4_KZopLI&libraries=places&callback=initBookRideGoogleMaps" async defer></script>
 

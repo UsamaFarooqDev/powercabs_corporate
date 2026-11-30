@@ -136,7 +136,10 @@ function showToast(message, type, options) {
   container.insertAdjacentHTML('beforeend', html);
 
   const toastEl = document.getElementById(id);
-  const bsToast = new bootstrap.Toast(toastEl, persistent ? { autohide: false } : { delay: 4000 });
+  // options.delay (ms) lets important updates (driver assigned/arrived,
+  // ride completed) stay on screen longer than the 4 s default.
+  const delay = Number.isFinite(options.delay) && options.delay > 0 ? options.delay : 4000;
+  const bsToast = new bootstrap.Toast(toastEl, persistent ? { autohide: false } : { delay });
   bsToast.show();
   toastEl.addEventListener('hidden.bs.toast', () => toastEl.remove());
 }

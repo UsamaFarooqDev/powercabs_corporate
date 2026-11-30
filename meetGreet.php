@@ -1,6 +1,7 @@
 <?php
 session_start();
 require_once __DIR__ . '/auth/supabase.php';
+require_once __DIR__ . '/auth/fare_calculator.php';
 if (!isset($_SESSION['user'])) {
   header("Location: login.php");
   exit;
@@ -17,6 +18,9 @@ try {
   $employees = $supabase->select('corporate_employees', ['cid' => $cid], 'corp_id,name,email,department,phone', 'name.asc');
   $billing   = corporate_billing_config($supabase, $user);
 } catch (Throwable $e) { /* ignore */ }
+// Live pricing_config rows for the on-screen estimate (js/fare_calculator.js).
+// save_meetgreet.php recomputes the fare from the same table on submit.
+$pricingMap = corporate_load_pricing_config_map($supabase ?? new SupabaseClient(true));
 
 /**
  * Tolerant icon renderer. Reads whichever icon column the `ride_types` row
@@ -1022,7 +1026,7 @@ $airports = [
                   </div>
                 </div>
                 <div class="col-md-4">
-                  <label class="mg-label" for="flightTime" id="flightTimeLabel">Arrival Date &amp; Time</label>
+                  <label class="mg-label" for="flightTime" id="flightTimeLabel">Arrival Date &amp; Time (Irish time)</label>
                   <input type="datetime-local" id="flightTime" name="flight_time" class="mg-input" required/>
                 </div>
               </div>
@@ -1380,6 +1384,10 @@ $airports = [
   <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
   <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyB9ea0A-mjnD5iHfT9X8Dn5YYH4_KZopLI&libraries=places&callback=initMeetGreetMaps" async defer></script>
+  <script>
+    window.PC_PRICING = <?= json_encode((object) $pricingMap, JSON_HEX_TAG | JSON_HEX_AMP) ?>;
+  </script>
+  <script src="js/fare_calculator.js"></script>
 
   <script>
     // Sidebar toggle
@@ -1408,6 +1416,37 @@ $airports = [
     const airline      = document.getElementById('airline');
     const flightNo     = document.getElementById('flightNo');
     const flightTime   = document.getElementById('flightTime');
+
+    // ── Block back-dated bookings ──
+    // `min` = current Irish time (refreshed while the page is open), so past
+    // days/times are greyed out in the picker; a past value typed in by hand
+    // snaps forward to now. save_meetgreet.php still rejects past times.
+    function irishNowLocalValue() {
+      try {
+        const p = {};
+        new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Europe/Dublin', hourCycle: 'h23',
+          year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        }).formatToParts(new Date()).forEach(x => { p[x.type] = x.value; });
+        return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+      } catch (_) {
+        const d = new Date(), z = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
+      }
+    }
+    if (flightTime) {
+      const refreshFlightMin = () => { flightTime.min = irishNowLocalValue(); };
+      refreshFlightMin();
+      setInterval(refreshFlightMin, 30000);
+      flightTime.addEventListener('focus', refreshFlightMin);
+      flightTime.addEventListener('change', () => {
+        refreshFlightMin();
+        if (flightTime.value && flightTime.value.slice(0, 16) < flightTime.min) {
+          flightTime.value = flightTime.min;
+          showToast?.('Flight date and time can’t be in the past — set to the current Irish time.', 'warning');
+        }
+      });
+    }
     const addressInput = document.getElementById('address');
     const terminalSel  = document.getElementById('terminal');
     const notes        = document.getElementById('notes');
@@ -1476,6 +1515,10 @@ $airports = [
       if (mgEmployeeCol)   mgEmployeeCol.style.display   = isEmp   ? '' : 'none';
       if (mgGuestNameCol)  mgGuestNameCol.style.display  = isGuest ? '' : 'none';
       if (mgGuestPhoneCol) mgGuestPhoneCol.style.display = isGuest ? '' : 'none';
+      // Employee + guest means at least 2 people travelling.
+      const minPax = (isEmp && isGuest) ? 2 : 1;
+      passInput.min = String(minPax);
+      if ((parseInt(passInput.value || '1', 10) || 1) < minPax) passInput.value = String(minPax);
       refreshSummary();
     }
     paxTypeGrid?.addEventListener('click', (e) => {
@@ -1516,7 +1559,7 @@ $airports = [
         : 'Where to collect the passenger before driving to the airport.';
       addrLabel.textContent     = isArrival ? 'Drop-off Address' : 'Pickup Address';
       sumAddrKey.textContent    = isArrival ? 'Drop-off' : 'Pickup';
-      flightTimeLabel.textContent = isArrival ? 'Arrival Date & Time' : 'Departure Date & Time';
+      flightTimeLabel.textContent = isArrival ? 'Arrival Date & Time (Irish time)' : 'Departure Date & Time (Irish time)';
       placardLabel.textContent  = isArrival ? 'Name on Welcome Board' : 'Reference / Name (optional)';
       if (placardHelp)   placardHelp.textContent   = isArrival ? 'Held up by the driver at arrivals.' : 'Optional reference for the driver.';
       if (sumPlacardKey) sumPlacardKey.textContent = isArrival ? 'Welcome Board' : 'Reference';
@@ -1622,7 +1665,13 @@ $airports = [
 
       const pax = Math.max(1, parseInt(passInput.value || '1', 10));
       const lug = Math.max(0, parseInt(lugInput.value  || '0', 10));
-      sumPaxBags.textContent = `${pax} pax · ${lug} bag${lug === 1 ? '' : 's'}`;
+      // Same wording save_meetgreet.php writes to rides.meta.party_label for the driver.
+      const pt = getMgPassengerType();
+      const empN = (pt === 'employee' || pt === 'both') ? 1 : 0;
+      const guestN = (pt === 'guest' || pt === 'both') ? Math.max(1, pax - empN) : 0;
+      const party = [empN ? '1 passenger' : '', guestN ? `${guestN} guest${guestN === 1 ? '' : 's'}` : '']
+        .filter(Boolean).join(' + ');
+      sumPaxBags.textContent = `${party} · ${lug} bag${lug === 1 ? '' : 's'}`;
       sumPaxBags.classList.remove('muted');
     }
 
@@ -1758,31 +1807,6 @@ $airports = [
       });
     }
 
-    /**
-     * Same pricing as bookRide.php → calculateFare, with a +10% Meet & Greet
-     * premium applied on top.
-     */
-    function calculateFareWithPremium(distanceKm, durationMin, pickupTimeStr, rideType) {
-      const pickupDate = new Date(pickupTimeStr || Date.now());
-      const hour = isNaN(pickupDate.getTime()) ? new Date().getHours() : pickupDate.getHours();
-      const initialFare = 3.0;
-      let baseFare, ratePerKm, ratePerMinute;
-      if (hour >= 8 && hour < 20) {
-        baseFare = 4.4; ratePerKm = 1.32; ratePerMinute = 0.2;
-      } else {
-        baseFare = 5.4; ratePerKm = 1.81; ratePerMinute = 0.3;
-      }
-      const rawFare = initialFare + baseFare + (distanceKm || 0) * ratePerKm + (durationMin || 0) * ratePerMinute;
-      const multipliers = {
-        'Economy': 1.0, 'Economy XL': 1.2, 'Business': 1.0, 'Business Plus': 1.2,
-        'Limousine': 2.0, 'Wheelchair accessible': 1.1, 'Wheelchair Taxi': 1.1,
-        'Pets Taxi': 1.15, 'Parcel Delivery': 0.9, 'Courier / Parcel': 0.9,
-      };
-      const m = multipliers[rideType] ?? 1.0;
-      // 10% Meet & Greet premium
-      return Math.round(rawFare * m * 1.10 * 100) / 100;
-    }
-
     // Revenue-model accounts add a flat per-ride fee on top of the metered fare.
     const PC_BILLING = <?= json_encode([
       'model'    => $billing['billing_model'],
@@ -1796,12 +1820,17 @@ $airports = [
     }
 
     /**
-     * What the company is actually quoted. The fee is flat, so it is added
-     * after both the ride-type multiplier and the Meet & Greet premium.
+     * Live estimate of what the company is quoted: the pricing_config fare
+     * (js/fare_calculator.js, same math as pw_dispatcher) +10% Meet & Greet
+     * premium + the flat revenue-model fee. Day/night follows the current
+     * Irish hour (booking time), like the Dispatcher and passenger app.
+     * php/save_meetgreet.php recomputes this and is the authority.
      */
-    function quotedFare(distanceKm, durationMin, pickupTimeStr, rideType) {
-      const metered = calculateFareWithPremium(distanceKm, durationMin, pickupTimeStr, rideType);
-      return Math.round((metered + revenueFixedFee()) * 100) / 100;
+    function quotedFare(distanceKm, durationMin, rideType) {
+      return window.PCFare.quote(rideType, distanceKm, durationMin, {
+        meetGreet: true,
+        fixedFee: revenueFixedFee(),
+      });
     }
 
     function renderFareEmpty() {
@@ -1823,7 +1852,6 @@ $airports = [
       const fare = quotedFare(
         currentDistanceKm,
         currentDurationMin,
-        flightTime.value,
         carTypeHidden.value || 'Economy'
       );
       farePanel.classList.remove('is-empty');
@@ -1835,8 +1863,6 @@ $airports = [
       sumFare.textContent      = '€' + fare.toFixed(2);
       payAmount.textContent    = '€' + fare.toFixed(2);
     }
-
-    flightTime.addEventListener('change', recalculateFareForCurrentRoute);
 
     // ── Payment method selector (Stripe vs Company) ─────
     let currentPaymentMethod = 'stripe';
@@ -1923,7 +1949,7 @@ $airports = [
       const ap     = getAirport();
       const apc    = getAirportCoords();
       const isArr  = getServiceType() === 'Arrival';
-      const fare   = quotedFare(currentDistanceKm, currentDurationMin, flightTime.value, carTypeHidden.value || 'Economy');
+      const fare   = quotedFare(currentDistanceKm, currentDurationMin, carTypeHidden.value || 'Economy');
 
       const pickup       = isArr ? (apc?.addr || ap.name) : addressInput.value.trim();
       const dropoff      = isArr ? addressInput.value.trim() : (apc?.addr || ap.name);
@@ -1991,6 +2017,12 @@ $airports = [
                 ? 'Charged to company account'
                 : '€' + Number(payload.fare || 0).toFixed(2);
             confirmModal.show();
+          } else if (data.code === 'fare_changed') {
+            // Server is the authority on the fare: take its pricing, refresh
+            // the shown total, and let the user review before confirming again.
+            window.PCFare.setPricing(data.pricing);
+            recalculateFareForCurrentRoute();
+            showToast?.(data.message, 'warning');
           } else {
             showToast?.(data.message || 'Failed to save booking.', 'error');
           }

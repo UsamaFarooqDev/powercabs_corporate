@@ -1,5 +1,9 @@
 <?php
 session_start();
+// Read-only use of the session: release its file lock now so this request
+// does not serialise the page's other AJAX calls (and page loads) behind
+// its Supabase round-trips. $_SESSION stays readable after this.
+session_write_close();
 require_once __DIR__ . '/../auth/supabase.php';
 
 header('Content-Type: application/json');

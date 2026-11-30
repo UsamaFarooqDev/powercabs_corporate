@@ -56,31 +56,63 @@ function formatDateTimeLocalValue(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// Pickup times are Irish wall-clock times regardless of where the browser is.
+// The server converts them to UTC (auth/supabase.php corporate_pickup_time_to_utc).
+const BUSINESS_TZ = 'Europe/Dublin';
+
+/** Instant `d` as a Europe/Dublin "YYYY-MM-DDTHH:mm" datetime-local value. */
+function formatBusinessLocalValue(d) {
+  try {
+    const parts = {};
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: BUSINESS_TZ, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).formatToParts(d).forEach(p => { parts[p.type] = p.value; });
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+  } catch (_) {
+    return formatDateTimeLocalValue(d); // very old browser: fall back to its own clock
+  }
+}
+
+/** Current Irish wall-clock time as a datetime-local value. */
+function businessNowLocalValue() {
+  return formatBusinessLocalValue(new Date());
+}
+
 // 'now' (Book Now — dispatch immediately, current time used at submit) or
 // 'schedule' (Schedule for Later — the #pickupTime field drives it).
 let bookingMode = 'now';
 
 function setDefaultPickupTime() {
-  const now = new Date();
-  now.setMinutes(now.getMinutes() + 30);
   const elem = document.getElementById('pickupTime');
   if (!elem) return;
-  elem.value = formatDateTimeLocalValue(now);
+  elem.value = formatBusinessLocalValue(new Date(Date.now() + 30 * 60000));
 }
 
 /**
- * Pickup time used for the live fare estimate (day/night rate tier). In 'now'
- * mode this is always the current moment, fetched fresh — never a stale
- * pre-filled value. In 'schedule' mode it's whatever the corporate user has
- * picked in #pickupTime so far.
+ * Block back-dated schedules: the picker's `min` is the current Irish time,
+ * so past days/times are greyed out, and it is kept current while the page
+ * stays open. A past value typed in by hand snaps forward to now.
+ * save_ride.php still rejects past pickups as the final check.
  */
-function buildPickupDateTimeForFare() {
-  if (bookingMode === 'schedule') {
-    const v = document.getElementById('pickupTime')?.value?.trim();
-    if (v) return v;
-  }
-  return formatDateTimeLocalValue(new Date());
+function enforcePickupMinNow() {
+  const elem = document.getElementById('pickupTime');
+  if (!elem) return;
+  const refreshMin = () => { elem.min = businessNowLocalValue(); };
+  refreshMin();
+  setInterval(refreshMin, 30000);
+  elem.addEventListener('focus', refreshMin);
+  elem.addEventListener('change', () => {
+    refreshMin();
+    if (elem.value && elem.value.slice(0, 16) < elem.min) {
+      elem.value = elem.min;
+      if (typeof showToast === 'function') {
+        showToast('Pickup time can’t be in the past — set to the current Irish time.', 'warning');
+      }
+    }
+  });
 }
+document.addEventListener('DOMContentLoaded', enforcePickupMinNow);
 
 function initMap() {
   const mapFrame = document.getElementById('mapFrame');
@@ -144,12 +176,7 @@ function calculateDistanceAndFare() {
 
   const pickup = document.getElementById('pickup')?.value;
   const dropoff = document.getElementById('dropoff')?.value;
-  // In 'schedule' mode the fare tier depends on the picked date/time, so wait
-  // for it. In 'now' mode buildPickupDateTimeForFare() always has a value
-  // (the current moment), so there's nothing to wait for.
-  const scheduleTimeMissing = bookingMode === 'schedule' && !document.getElementById('pickupTime')?.value?.trim();
-
-  if (!pickup || !dropoff || scheduleTimeMissing) {
+  if (!pickup || !dropoff) {
     currentDistanceKm = null;
     currentDurationMin = null;
     return;
@@ -169,9 +196,8 @@ function calculateDistanceAndFare() {
       const durationInMin = Math.round(leg.duration.value / 60);
       currentDistanceKm = distanceInKm;
       currentDurationMin = durationInMin;
-      const pickupTimeStr = buildPickupDateTimeForFare();
       const carType = document.getElementById('carType')?.value || 'Economy';
-      const fareAmount = quotedFare(distanceInKm, durationInMin, pickupTimeStr, carType);
+      const fareAmount = quotedFare(distanceInKm, durationInMin, carType);
       pickupLatLng = leg.start_location;
       dropoffLatLng = leg.end_location;
 
@@ -194,44 +220,6 @@ function calculateDistanceAndFare() {
 }
 
 /**
- * Copied from pw_dispatcher/order.php — keep in sync manually if pricing changes.
- */
-function calculateFare(distanceKm, durationMin, pickupTimeStr, rideType) {
-  const pickupDate = new Date(pickupTimeStr);
-  const hour = pickupDate.getHours();
-  const initialFare = 3.0;
-  let baseFare, ratePerKm, ratePerMinute;
-  if (hour >= 8 && hour < 20) {
-    baseFare = 4.4;
-    ratePerKm = 1.32;
-    ratePerMinute = 0.2;
-  } else {
-    baseFare = 5.4;
-    ratePerKm = 1.81;
-    ratePerMinute = 0.3;
-  }
-  const rawFare =
-    initialFare +
-    baseFare +
-    distanceKm * ratePerKm +
-    (durationMin || 0) * ratePerMinute;
-  const multipliers = {
-    'Economy': 1.0,
-    'Economy XL': 1.2,
-    'Business': 1.0,
-    'Business Plus': 1.2,
-    'Limousine': 2.0,
-    'Wheelchair accessible': 1.1,
-    'Wheelchair Taxi': 1.1,
-    'Pets Taxi': 1.15,
-    'Parcel Delivery': 0.9,
-    'Courier / Parcel': 0.9,
-  };
-  const multiplier = multipliers[rideType] ?? 1.0;
-  return Math.round(rawFare * multiplier * 100) / 100;
-}
-
-/**
  * Flat per-ride fee for accounts on the revenue billing model (0 otherwise).
  * Supplied by bookRide.php from the company's `corporate` row.
  */
@@ -243,22 +231,20 @@ function revenueFixedFee() {
 }
 
 /**
- * What the company is actually quoted: metered fare + the revenue-model fixed
- * fee. The fee is flat, so it is added after the ride-type multiplier.
+ * Live estimate of what the company is quoted: the pricing_config fare
+ * (js/fare_calculator.js, same math as pw_dispatcher) + the revenue-model
+ * fixed fee. Day/night follows the current Irish hour, like the Dispatcher
+ * and passenger app. php/save_ride.php recomputes this and is the authority.
  */
-function quotedFare(distanceKm, durationMin, pickupTimeStr, rideType) {
-  const metered = calculateFare(distanceKm, durationMin, pickupTimeStr, rideType);
-  return Math.round((metered + revenueFixedFee()) * 100) / 100;
+function quotedFare(distanceKm, durationMin, rideType) {
+  return window.PCFare.quote(rideType, distanceKm, durationMin, { fixedFee: revenueFixedFee() });
 }
 
 function recalculateFareForCurrentRoute() {
   if (currentDistanceKm == null || currentDurationMin == null) return;
-  if (bookingMode === 'schedule' && !document.getElementById('pickupTime')?.value?.trim()) return;
-
-  const pickupTimeStr = buildPickupDateTimeForFare();
 
   const carType    = document.getElementById('carType')?.value || 'Economy';
-  const fareAmount = quotedFare(currentDistanceKm, currentDurationMin, pickupTimeStr, carType);
+  const fareAmount = quotedFare(currentDistanceKm, currentDurationMin, carType);
   const summaryFare = document.getElementById('summaryFare');
   if (summaryFare) summaryFare.textContent = fareAmount.toFixed(2);
   updateCreditHints(fareAmount);
@@ -275,9 +261,31 @@ function applyPassengerType(type) {
   const guestFields = document.getElementById('guestFields');
   if (employeeRow) employeeRow.style.display = isEmp   ? '' : 'none';
   if (guestFields) guestFields.style.display = isGuest ? '' : 'none';
+  updatePartySummary();
+}
+
+/** Guests travelling (1–7) — only meaningful for Guest / Both. */
+function getGuestCount() {
+  const n = parseInt(document.getElementById('guestCount')?.value, 10);
+  return Number.isFinite(n) ? Math.min(7, Math.max(1, n)) : 1;
+}
+
+/** "1 passenger + 2 guests" — same wording save_ride.php puts in rides.meta for the driver. */
+function updatePartySummary() {
+  const el = document.getElementById('partySummary');
+  if (!el) return;
+  const type = getPassengerType();
+  const parts = [];
+  if (type === 'employee' || type === 'both') parts.push('1 passenger');
+  if (type === 'guest' || type === 'both') {
+    const g = getGuestCount();
+    parts.push(`${g} guest${g === 1 ? '' : 's'}`);
+  }
+  el.textContent = parts.length ? `Driver will see: ${parts.join(' + ')}` : '';
 }
 
 function setupFormListeners() {
+  document.getElementById('guestCount')?.addEventListener('input', updatePartySummary);
   const pickupInput = document.getElementById('pickup');
   const dropoffInput = document.getElementById('dropoff');
   const pickupTimeInput = document.getElementById('pickupTime');
@@ -302,10 +310,6 @@ function setupFormListeners() {
     el.addEventListener('change', calculateDistanceAndFare);
     el.addEventListener('blur', calculateDistanceAndFare);
   });
-
-  if (pickupTimeInput) {
-    pickupTimeInput.addEventListener('change', calculateDistanceAndFare);
-  }
 
   if (carTypeSelect) {
     carTypeSelect.addEventListener('change', () => {
@@ -342,7 +346,20 @@ function setupFormListeners() {
   const scheduleLaterBtn = document.getElementById('scheduleLaterBtn');
 
   bookNowBtn?.addEventListener('click', () => {
-    if (bookingMode === 'schedule') collapseScheduleFields();
+    if (bookingMode === 'schedule') {
+      // Book Now dispatches immediately and ignores the picker. Don't let a
+      // user who picked a future time and pressed the primary button lose
+      // their schedule silently — that booked "now" instead of the picked time.
+      const picked = document.getElementById('pickupTime')?.value?.trim();
+      if (picked) {
+        showBookNowConfirmToast(picked, () => {
+          collapseScheduleFields();
+          validateAndSubmitForm('pending');
+        });
+        return;
+      }
+      collapseScheduleFields();
+    }
     validateAndSubmitForm('pending');
   });
 
@@ -360,6 +377,50 @@ function setupFormListeners() {
     const fare = parseFloat(document.getElementById('summaryFare')?.textContent || '0');
     updateCreditHints(fare);
   });
+}
+
+/**
+ * Warning toast shown when Book Now is pressed while a schedule time is picked.
+ * Replaces the blocking confirm(): the ride is booked only if the user presses
+ * "Book now" inside the toast; "Keep schedule" or closing it does nothing.
+ */
+function showBookNowConfirmToast(picked, onConfirm) {
+  const container = document.getElementById('toastContainer');
+  if (!container || typeof bootstrap === 'undefined') {
+    if (window.confirm(`Book Now ignores your picked time (${picked.replace('T', ' ')}, Irish time). Book now instead?`)) onConfirm();
+    return;
+  }
+  // Only one confirmation toast at a time.
+  document.getElementById('bookNowConfirmToast')?.remove();
+
+  const when = picked.replace('T', ' ').replace(/[<>&"']/g, '');
+  container.insertAdjacentHTML('beforeend', `
+    <div id="bookNowConfirmToast" class="toast border-0 mb-2" role="alertdialog" aria-live="assertive" aria-atomic="true"
+         style="background:#f37a20; color:#fff; border-radius:10px; box-shadow:0 4px 12px rgba(0,0,0,0.15);">
+      <div class="toast-body" style="font-size:var(--fs-body);">
+        <div class="d-flex align-items-start">
+          <i class="bi bi-exclamation-triangle-fill me-2 mt-1"></i>
+          <div class="flex-grow-1">
+            <div style="font-weight:600;">You picked ${when} (Irish time)</div>
+            <div>Book Now ignores that time and sends a car immediately. To keep it, use "Confirm Schedule".</div>
+          </div>
+          <button type="button" class="btn-close btn-close-white ms-2" data-bs-dismiss="toast" aria-label="Close"></button>
+        </div>
+        <div class="d-flex justify-content-end gap-2 mt-2">
+          <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="toast">Keep schedule</button>
+          <button type="button" class="btn btn-sm btn-dark" data-action="book-now">Book now</button>
+        </div>
+      </div>
+    </div>`);
+
+  const toastEl = document.getElementById('bookNowConfirmToast');
+  const bsToast = new bootstrap.Toast(toastEl, { autohide: false });
+  toastEl.querySelector('[data-action="book-now"]').addEventListener('click', () => {
+    bsToast.hide();
+    onConfirm();
+  });
+  toastEl.addEventListener('hidden.bs.toast', () => toastEl.remove());
+  bsToast.show();
 }
 
 /** Reveals the pickup date/time picker and turns scheduleLaterBtn into the confirm action. */
@@ -418,7 +479,7 @@ function updateCreditHints(fareAmount) {
     if (paymentSelect.value === 'corporate_credit') {
       paymentSelect.value = 'Cash';
     }
-    if (insufficientHint) insufficientHint.style.display = 'block';
+    if (insufficientHint) insufficientHint.style.display = 'flex';
   } else {
     creditOpt.disabled = false;
     if (insufficientHint) insufficientHint.style.display = 'none';
@@ -525,12 +586,16 @@ function validateAndSubmitForm(status) {
       showToast('Please pick a date and time to schedule this ride.', 'error');
       return;
     }
-    if (new Date(pickupTime) <= new Date()) {
-      showToast('Scheduled time must be in the future.', 'error');
+    // Same-format "YYYY-MM-DDTHH:mm" strings compare chronologically. The
+    // server re-validates against its own clock.
+    if (pickupTime.slice(0, 16) <= businessNowLocalValue()) {
+      showToast('Scheduled time must be in the future (Irish time).', 'error');
       return;
     }
   } else {
-    pickupTime = formatDateTimeLocalValue(new Date());
+    // Informational only: save_ride.php stamps Book Now rides with the
+    // server's clock and ignores this value.
+    pickupTime = businessNowLocalValue();
   }
 
   if (paymentSource === 'corporate_credit') {
@@ -560,13 +625,16 @@ function validateAndSubmitForm(status) {
     employee_name:  effectiveEmpName,
     guest_name:     guestName,
     guest_phone:    guestPhone,
+    guest_count:    isGuest ? getGuestCount() : 0,
     pickup,
     dropoff,
     pickupTime,
     carType,
     paymentSource,
-    distance: parseFloat(distanceText) || 0,
-    eta:      parseInt(durationText)   || 0,
+    // Unrounded route values — the same ones the estimate used — so the
+    // server's recomputed fare matches the one displayed to the cent.
+    distance: currentDistanceKm  ?? (parseFloat(distanceText) || 0),
+    eta:      currentDurationMin ?? (parseInt(durationText)   || 0),
     fare:     parseFloat(fareText)     || 0,
     status,
     pickup_lat: pickupLatLng  ? pickupLatLng.lat()  : null,
@@ -590,6 +658,13 @@ function validateAndSubmitForm(status) {
         notifyDashboardAndRideHistoryUpdated();
         const successModal = new bootstrap.Modal(document.getElementById('successModal'));
         successModal.show();
+      } else if (data.code === 'fare_changed') {
+        // The server is the authority on the fare. Pricing changed since the
+        // page loaded (or the day/night rate flipped): refresh the estimate
+        // from the server's pricing and let the user review and book again.
+        window.PCFare.setPricing(data.pricing);
+        recalculateFareForCurrentRoute();
+        showToast(data.message, 'warning');
       } else {
         showToast(data.message || 'Could not save your ride. Please try again.', 'error');
       }

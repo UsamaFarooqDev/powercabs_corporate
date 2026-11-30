@@ -1,6 +1,11 @@
 <?php
 session_start();
+// Read-only use of the session: release its file lock now so this request
+// does not serialise the page's other AJAX calls (and page loads) behind
+// its Supabase round-trips. $_SESSION stays readable after this.
+session_write_close();
 require_once __DIR__ . '/../auth/supabase.php';
+require_once __DIR__ . '/../auth/fare_calculator.php';
 
 header('Content-Type: application/json');
 
@@ -47,7 +52,17 @@ if ($isGuest && $guestName === '') {
     exit;
 }
 
+// M&G is always a scheduled pickup: the picked Europe/Dublin time → UTC instant.
+// Never fall back to "now".
 $pickupTimeIso = corporate_pickup_time_to_utc((string)$data['flight_time']);
+if ($pickupTimeIso === null) {
+    echo json_encode(['success' => false, 'message' => 'Please pick a valid flight date and time.']);
+    exit;
+}
+if (strtotime($pickupTimeIso) <= time()) {
+    echo json_encode(['success' => false, 'message' => 'Flight date and time must be in the future (Irish time).']);
+    exit;
+}
 $serviceType   = (string)($data['service_type'] ?? 'Arrival');
 $paidVia       = trim((string)($data['paid_via'] ?? 'stripe'));
 $paymentMethod = ($paidVia === 'company') ? 'Bill to company' : 'stripe';
@@ -81,26 +96,78 @@ if ($guestName !== '')        $notesParts[] = 'Guest: '   . $guestName . ($guest
 if (!empty($data['notes']))   $notesParts[] = 'Note: '    . $data['notes'];
 $mgNotes = implode(' · ', $notesParts);
 
+$supabase = new SupabaseClient(true);
+
+// ── Authoritative fare ──
+// Recomputed from the live pricing_config table with the same math as
+// pw_dispatcher (auth/fare_calculator.php) + 10% Meet & Greet premium + the
+// revenue-model fee. The browser's figure is only checked against it. A
+// mismatch is refused (not silently repriced) because Stripe bookings were
+// paid for the amount the page showed.
+$distanceKm  = floatval($data['distance']);
+$durationMin = intval($data['eta'] ?? 0);
+if ($distanceKm <= 0 && $durationMin <= 0) {
+    echo json_encode(['success' => false, 'message' => 'Please pick an airport and an address so we can calculate the fare.']);
+    exit;
+}
+$pricingMap = corporate_load_pricing_config_map($supabase);
+if (empty($pricingMap)) {
+    // pricing_config could not be read (network/Supabase hiccup). Don't
+    // fall back to the hardcoded formula here: it would quote and book a
+    // different price than the page showed.
+    echo json_encode(['success' => false, 'message' => 'We could not confirm the fare right now. Please try again in a moment.']);
+    exit;
+}
+$quote      = corporate_fare_quote($pricingMap, (string)$data['carType'], $distanceKm, $durationMin,
+                                   corporate_billing_config($supabase, $user), true);
+$clientFare = floatval($data['fare']);
+if (corporate_fare_mismatch($clientFare, $quote['fare_eur'])) {
+    $msg = sprintf('The fare for this trip is now €%.2f (you were shown €%.2f). Please review it and confirm again.',
+        $quote['fare_eur'], $clientFare);
+    if ($paidVia !== 'company') {
+        $msg .= ' If you already paid via Stripe, please contact us about the difference.';
+    }
+    echo json_encode([
+        'success' => false,
+        'code'    => 'fare_changed',
+        'message' => $msg,
+        'fare'    => $quote['fare_eur'],
+        'pricing' => (object) $pricingMap,
+    ]);
+    exit;
+}
+
+// ── Who is travelling ──
+// The form's Passengers field is the total head-count. The employee (if any)
+// is 1 passenger; everyone else is a guest.
+$totalPax  = max(1, intval($data['passengers'] ?? 1));
+$partyName = $isEmployee ? (string)($data['employee_name'] ?? '') : $guestName;
+$party     = corporate_party($passengerType, $partyName, $guestName, $isEmployee ? $totalPax - 1 : $totalPax);
+// Guest-only bookings have no passenger account → 'Powercabs Dispatch' (see
+// corporate_ride_kind()); the M&G kind is kept in booking_label + meta.
+$rideSource = $party['passenger_type'] === 'guest' ? CORPORATE_SOURCE_GUEST : CORPORATE_SOURCE_MEET_GREET;
+
 // ── rides-table payload: canonical columns first ──
 $insertPayload = [
     'pickup_addr'    => (string)$data['pickup'],
     'dest_addr'      => (string)$data['dropoff'],
     'payment_method' => $paymentMethod,
     'ride_type'      => (string)$data['carType'],
-    'status'         => 'Scheduled',
-    'source'         => 'corporate meet_and_greet',
+    'status'         => 'scheduled', // lowercase: matched exactly by dispatcher, driver app and edge functions
+    'source'         => $rideSource,
     'cid'            => $cid,
-    'fare_eur'       => floatval($data['fare']),
-    'distance_km'    => floatval($data['distance']),
-    'duration_min'   => intval($data['eta'] ?? 0),
-    // Reuse existing rides timestamp for scheduled pickup.
+    'fare_eur'       => $quote['fare_eur'],
+    'distance_km'    => $distanceKm,
+    'duration_min'   => $durationMin,
+    // Legacy corporate pickup column (UTC instant), still read by
+    // pw_dispatcher's M&G list and corporate assign page. scheduled_at
+    // (optional block below) is the canonical pickup column.
     'enroute_at'     => $pickupTimeIso,
 ];
 // Keep only business-identity compatibility fields, avoid duplicate ride metrics.
 $effectiveEmpName = $isEmployee ? (string)($data['employee_name'] ?? '') : $guestName;
 $effectiveEmpId   = $isEmployee ? (string)($data['employee_id']   ?? '') : '';
 
-$supabase   = new SupabaseClient(true);
 $corpUserId = $isEmployee && $effectiveEmpId !== ''
     ? corporate_resolve_employee_user_id($supabase, $cid, $effectiveEmpId)
     : null;
@@ -111,7 +178,7 @@ $optionalLegacy = [
     'employee_id'    => $effectiveEmpId,
     'guest_name'     => $guestName,
     'guest_phone'    => $guestPhone,
-    'passenger_type' => $passengerType,
+    'passenger_type' => $party['passenger_type'],
 ];
 foreach ($optionalLegacy as $k => $v) {
     if ($v !== null && $v !== '') {
@@ -138,6 +205,9 @@ $optional = [
     'user_id'          => $corpUserId,
     'scheduled_at'     => $pickupTimeIso,
     'is_scheduled'     => true,
+    // Fare range / surge / discount badges the driver app reads (same keys pw_dispatcher writes).
+    'meta'             => corporate_fare_meta($quote)
+                          + corporate_ride_meta($party, CORPORATE_SOURCE_MEET_GREET, $cid, $companyName, $guestName, $guestPhone),
 ];
 foreach ($optional as $k => $v) {
     if ($v !== null && $v !== '') {
@@ -162,7 +232,7 @@ try {
             if ($newId === null || $newId === '') {
                 $lookup = $supabase->select('rides', [
                     'cid' => $cid,
-                    'source' => 'corporate meet_and_greet',
+                    'source' => $rideSource,
                     'employee_id' => (string)$data['employee_id'],
                     'pickup_addr' => (string)$data['pickup'],
                     'dest_addr' => (string)$data['dropoff'],

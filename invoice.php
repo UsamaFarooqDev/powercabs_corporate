@@ -35,6 +35,18 @@ try {
 
 $logoSvg = @file_get_contents(__DIR__ . '/assets/powercabs-logo-black.svg');
 if (!$logoSvg) { $logoSvg = ''; }
+
+// PowerCabs issuer details printed under the logo on both PDF templates.
+$pcIssuerHtml = '<div class="pc-issuer">'
+  . '<div class="pc-issuer-name">POWERCABS IRELAND LIMITED</div>'
+  . '<div>Address: Inchicore Dublin</div>'
+  . '<div>Telephone: 01 2030 727</div>'
+  . '<div>Email: Info@powercabs.ie</div>'
+  . '<div>Website: www.PowerCabs.ie</div>'
+  . '<div>VAT: (TAX 04301619NH)</div>'
+  . '</div>';
+$pcInternalNote = 'This invoice is to be used for internal use only. PowerCabs will send a separate invoice '
+  . 'including all departments as per your billing cycle.';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -386,14 +398,31 @@ if (!$logoSvg) { $logoSvg = ''; }
     }
 
     .invoice-template .inv-head {
-      display: flex; justify-content: space-between; align-items: center;
+      display: flex; justify-content: space-between; align-items: flex-start;
       border-bottom: 2px solid #f37a20; padding-bottom: 14px;
     }
+    .invoice-template .inv-head .brand { text-align: left; }
     .invoice-template .inv-head .logo {
       display: block;
     }
     .invoice-template .inv-head .logo svg {
-      height: 96px; width: auto; display: block;
+      height: 44px; width: auto; display: block;
+    }
+    /* PowerCabs details under the logo (both templates) */
+    .pc-issuer {
+      margin-top: 8px; text-align: left;
+      font-size: 11px; line-height: 1.55; color: #334155;
+    }
+    .pc-issuer .pc-issuer-name {
+      font-size: 12px; font-weight: 800; color: #0f172a; letter-spacing: .01em;
+    }
+    /* Internal-use note at the end of both templates */
+    .pc-internal-note {
+      margin-top: 16px; padding: 10px 12px;
+      border: 1px solid #fde2c4; border-left: 3px solid #f37a20; border-radius: 6px;
+      background: #fff8f1;
+      font-size: 11px; line-height: 1.5; color: #7c2d12; font-weight: 600;
+      text-align: left;
     }
     .invoice-template .inv-head .right {
       text-align: right; line-height: 1.35;
@@ -475,12 +504,13 @@ if (!$logoSvg) { $logoSvg = ''; }
     }
 
     .im-header {
-      display: flex; justify-content: space-between; align-items: center;
+      display: flex; justify-content: space-between; align-items: flex-start;
       padding: 22px 32px 18px;
       border-bottom: 1px solid #e2e8f0;
     }
     .im-logo { display: flex; align-items: center; }
-    .im-logo svg { height: 56px; width: auto; display: block; }
+    .im-logo svg { height: 40px; width: auto; display: block; }
+    .invoice-monthly .pc-internal-note { margin: 0 32px 4px; }
     .im-tag-pill {
       font-size: 10px; font-weight: 700;
       text-transform: uppercase; letter-spacing: .14em;
@@ -812,7 +842,7 @@ if (!$logoSvg) { $logoSvg = ''; }
             <div class="inv-bill h-100">
               <div class="head"><i class="bi bi-person-vcard"></i> Bill Details</div>
               <div class="body">
-                <div class="row-line"><span class="k">Billed to</span>      <span class="v" id="bdEmpName">—</span></div>
+                <div class="row-line"><span class="k">User</span>      <span class="v" id="bdEmpName">—</span></div>
                 <div class="row-line"><span class="k">Department</span>     <span class="v muted" id="bdEmpDept">—</span></div>
                 <div class="row-line"><span class="k">Email</span>          <span class="v muted" id="bdEmpEmail">—</span></div>
                 <div class="row-line"><span class="k">Period</span>         <span class="v" id="bdPeriod">—</span></div>
@@ -846,7 +876,10 @@ if (!$logoSvg) { $logoSvg = ''; }
   <div class="inv-pdf-stage" aria-hidden="true">
     <div class="invoice-template" id="invoiceTemplate">
       <div class="inv-head">
-        <div class="logo"><?= $logoSvg ?></div>
+        <div class="brand">
+          <div class="logo"><?= $logoSvg ?></div>
+          <?= $pcIssuerHtml ?>
+        </div>
         <div class="right">
           <div class="title">INVOICE</div>
           <div class="meta">
@@ -859,7 +892,7 @@ if (!$logoSvg) { $logoSvg = ''; }
 
       <div class="inv-parties">
         <div class="col">
-          <div class="lbl">Bill To</div>
+          <div class="lbl">User</div>
           <div class="nm" id="tplEmpName">—</div>
           <div class="ln" id="tplEmpDept"></div>
           <div class="ln" id="tplEmpEmail"></div>
@@ -933,6 +966,8 @@ if (!$logoSvg) { $logoSvg = ''; }
         </table>
       </div>
 
+      <div class="pc-internal-note"><?= htmlspecialchars($pcInternalNote) ?></div>
+
       <div class="inv-foot">
         This is a system-generated invoice and does not require a signature or stamp to be valid.
       </div>
@@ -941,7 +976,10 @@ if (!$logoSvg) { $logoSvg = ''; }
     <!-- ─────── MONTHLY STATEMENT TEMPLATE (used when mode = month) ─────── -->
     <div class="invoice-template invoice-monthly" id="invoiceMonthlyTemplate">
       <header class="im-header">
-        <div class="im-logo"><?= $logoSvg ?></div>
+        <div class="brand">
+          <div class="im-logo"><?= $logoSvg ?></div>
+          <?= $pcIssuerHtml ?>
+        </div>
         <div class="im-tag-pill">Monthly Statement</div>
       </header>
 
@@ -958,7 +996,7 @@ if (!$logoSvg) { $logoSvg = ''; }
 
       <section class="im-parties">
         <div class="im-col">
-          <div class="im-lbl">Billed To</div>
+          <div class="im-lbl">User</div>
           <div class="im-name" id="tplMonthlyEmpName">—</div>
           <div class="im-line" id="tplMonthlyEmpDept"></div>
           <div class="im-line" id="tplMonthlyEmpEmail"></div>
@@ -1050,6 +1088,8 @@ if (!$logoSvg) { $logoSvg = ''; }
           <div class="im-totals-row im-totals-grand"><span>Total Due</span><span id="tplMonthlyGrandTotal">€0.00</span></div>
         </div>
       </section>
+
+      <div class="pc-internal-note"><?= htmlspecialchars($pcInternalNote) ?></div>
 
       <div class="im-foot">
         This is a system-generated monthly statement and does not require a signature or stamp to be valid.

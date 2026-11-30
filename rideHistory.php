@@ -9,36 +9,9 @@ $user      = $_SESSION['user'];
 $cid       = $user['cid'];
 $pageTitle = 'Ride History';
 $rides     = [];
-function normalizeCorporateRide(array $row): array {
-  $statusRaw = (string)($row['status'] ?? '');
-  // Driver app / dispatcher write lowercase statuses ('canceled', 'enroute', ...).
-  $statusKey = strtolower(trim($statusRaw));
-  $statusMap = ['' => 'Pending', 'canceled' => 'Cancelled', 'cancelled' => 'Cancelled', 'enroute' => 'En Route', 'en_route' => 'En Route'];
-  $status = $statusMap[$statusKey] ?? ucwords(str_replace('_', ' ', $statusKey));
-  $source = strtolower(trim((string)($row['source'] ?? '')));
-  $category = $source === 'corporate meet_and_greet' ? 'Meet & Greet' : 'Corporate';
-  return [
-    'id' => (string)($row['id'] ?? ''),
-    'employee' => $row['employee'] ?? '',
-    'pickup' => $row['pickup_addr'] ?? '',
-    'destination' => $row['dest_addr'] ?? '',
-    'pickupTime' => $row['enroute_at'] ?? ($row['created_at'] ?? ''),
-    'vehicle_number' => $row['vehicle_number'] ?? 'N/A',
-    'fare' => $row['fare_eur'] ?? 0,
-    'status' => $status,
-    'category' => $category,
-    'driver_id' => (string)($row['driver_id'] ?? ''),
-  ];
-}
-function isCorporateSource(array $row): bool {
-  $source = strtolower(trim((string)($row['source'] ?? '')));
-  return $source === 'corporate' || $source === 'corporate meet_and_greet';
-}
 try {
   $supabase = new SupabaseClient(true);
-  $rows     = $supabase->select('rides', ['cid' => $cid], '*', 'created_at.desc');
-  $rows     = array_values(array_filter($rows, 'isCorporateSource'));
-  $rides    = array_map('normalizeCorporateRide', $rows);
+  $rides    = corporate_fetch_rides($supabase, $cid);
 } catch (Throwable $e) {
   $rides = [];
 }
@@ -343,6 +316,7 @@ foreach ($rides as $r) {
                 <th>Cost</th>
                 <th>Category</th>
                 <th>Status</th>
+                <th>Ride Details</th>
                 <th class="text-end">Actions</th>
               </tr>
             </thead>
@@ -352,7 +326,7 @@ foreach ($rides as $r) {
                 $badgeClass = match($status) {
                   'Completed'   => 'badge-completed',
                   'In Progress', 'Assigned', 'En Route', 'Arrived' => 'badge-inprogress',
-                  'Pending'     => 'badge-pending',
+                  'Pending', 'Searching' => 'badge-pending',
                   'Scheduled'   => 'badge-scheduled',
                   'Cancelled'   => 'badge-cancelled',
                   default       => 'badge-pending',
@@ -364,6 +338,7 @@ foreach ($rides as $r) {
                   'En Route'    => 'bi-car-front',
                   'Arrived'     => 'bi-geo-alt',
                   'Pending'     => 'bi-clock',
+                  'Searching'   => 'bi-search',
                   'Scheduled'   => 'bi-calendar-check',
                   'Cancelled'   => 'bi-x-lg',
                   default       => 'bi-clock',
@@ -395,10 +370,11 @@ foreach ($rides as $r) {
                   <?php endif; ?>
                 </td>
                 <td><span class="badge-status <?= $badgeClass ?>" title="<?= htmlspecialchars($status) ?>"><i class="bi <?= $badgeIcon ?>"></i></span></td>
+                <td><?= corporate_ride_details_button_html($r) ?></td>
                 <td class="text-end" style="white-space:nowrap">
                   <?php
                     // Completed and Cancelled are terminal — cannot be cancelled.
-                    // Pending, Scheduled, In Progress are all cancellable.
+                    // Searching (Book Now), Pending (legacy), Scheduled, In Progress are all cancellable.
                     $isFinalStatus = in_array($status, ['Completed', 'Cancelled']);
                     $hasDriverInfo = in_array($status, ['Assigned', 'En Route', 'Arrived', 'In Progress', 'Dropoff Requested', 'Completed'], true);
                   ?>
@@ -500,6 +476,7 @@ foreach ($rides as $r) {
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
   <?php require __DIR__ . '/modules/driver-info-modal.php'; ?>
+  <?php require __DIR__ . '/modules/ride-details-modal.php'; ?>
 
   <script>
     // DataTable is initialised by js/script.js (targets .datatable class).
@@ -522,7 +499,7 @@ foreach ($rides as $r) {
     }
     window.rideRowExtraCells = function (ride) {
       const status = (ride.status || '').toString();
-      // Only Completed and Cancelled are terminal. Pending, Scheduled, In Progress are cancellable.
+      // Only Completed and Cancelled are terminal. Searching, Pending, Scheduled, In Progress are cancellable.
       const isFinal = status === 'Completed' || status === 'Cancelled';
       const driverBtn = window.pcDriverInfoButtonHtml ? window.pcDriverInfoButtonHtml(ride) : '';
       if (isFinal) {

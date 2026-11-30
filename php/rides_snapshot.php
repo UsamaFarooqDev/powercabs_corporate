@@ -1,5 +1,9 @@
 <?php
 session_start();
+// Read-only use of the session: release its file lock now so this request
+// does not serialise the page's other AJAX calls (and page loads) behind
+// its Supabase round-trips. $_SESSION stays readable after this.
+session_write_close();
 require_once __DIR__ . '/../auth/supabase.php';
 
 header('Content-Type: application/json');
@@ -11,43 +15,17 @@ if (!isset($_SESSION['user']) || empty($_SESSION['user']['cid'])) {
 
 $cid = $_SESSION['user']['cid'];
 
-function normalizeCorporateRide(array $row): array {
-    $statusRaw = (string)($row['status'] ?? '');
-    // Driver app / dispatcher write lowercase statuses ('canceled', 'enroute', ...).
-    $statusKey = strtolower(trim($statusRaw));
-    $statusMap = ['' => 'Pending', 'canceled' => 'Cancelled', 'cancelled' => 'Cancelled', 'enroute' => 'En Route', 'en_route' => 'En Route'];
-    $status = $statusMap[$statusKey] ?? ucwords(str_replace('_', ' ', $statusKey));
-    $source = strtolower(trim((string)($row['source'] ?? '')));
-    $category = $source === 'corporate meet_and_greet' ? 'Meet & Greet' : 'Corporate';
-    return [
-        'id'             => (string)($row['id'] ?? ''),
-        'employee'       => $row['employee'] ?? '',
-        'pickup'         => $row['pickup_addr'] ?? '',
-        'destination'    => $row['dest_addr'] ?? '',
-        'pickupTime'     => $row['enroute_at'] ?? ($row['created_at'] ?? ''),
-        'vehicle_number' => $row['vehicle_number'] ?? 'N/A',
-        'fare'           => $row['fare_eur'] ?? 0,
-        'status'         => $status,
-        'category'       => $category,
-        'driver_id'      => (string)($row['driver_id'] ?? ''),
-    ];
-}
-function isCorporateSource(array $row): bool {
-    $source = strtolower(trim((string)($row['source'] ?? '')));
-    return $source === 'corporate' || $source === 'corporate meet_and_greet';
-}
-
 try {
     $supabase = new SupabaseClient(true);
-    $rows = $supabase->select('rides', ['cid' => $cid], '*', 'created_at.desc', 100);
-    $rows = array_values(array_filter($rows, 'isCorporateSource'));
-    $rides = array_map('normalizeCorporateRide', $rows);
+    $rides = corporate_fetch_rides($supabase, $cid, 100);
+    // Driver name for the "Driver X has been assigned/arrived" toasts.
+    $rides = corporate_attach_driver_names($supabase, $rides);
 
     $totalRides = count($rides);
     $pendingRides = 0;
     $expense = 0.0;
     foreach ($rides as $ride) {
-        if (in_array($ride['status'] ?? '', ['Pending', 'Scheduled'])) {
+        if (in_array($ride['status'] ?? '', ['Pending', 'Searching', 'Scheduled'])) {
             $pendingRides++;
         }
         if (($ride['status'] ?? '') === 'Completed') {
