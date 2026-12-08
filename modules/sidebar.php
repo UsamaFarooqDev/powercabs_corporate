@@ -5,6 +5,7 @@ $sidebarLinks = [
   ['href' => 'rideHistory.php',  'icon' => 'bi-clock-history',   'label' => 'Rides History',  'match' => 'Ride History'],
   ['href' => 'meetGreet.php',    'icon' => 'bi-airplane-fill',   'label' => 'Meet & Greet',   'match' => 'Airport Meet & Greet'],
   ['href' => 'invoice.php',      'icon' => 'bi-receipt',         'label' => 'Invoices',       'match' => 'Invoices'],
+  ['href' => 'bills.php',        'icon' => 'bi-receipt-cutoff',  'label' => 'PowerCabs Bills', 'match' => 'PowerCabs Bills'],
 ];
 $currentPage = $pageTitle ?? '';
 ?>
